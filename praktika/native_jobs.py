@@ -272,8 +272,16 @@ def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[R
             Shell.check("rm -rf .git/modules", verbose=True)
             Shell.check("git submodule sync", verbose=True, strict=True)
             Shell.check("git submodule init", verbose=True, strict=True)
+            # `git submodule update --jobs 8` parallelizes only the shallow clones;
+            # fetching each pinned commit the default-branch clone lacks and its
+            # checkout run one submodule at a time in a serial loop (the bulk of the
+            # time on a cache miss). Fan out per submodule with xargs instead, 8 at
+            # a time, as the build/fast-test jobs do -- ~3x faster on a full miss.
+            paths = [path for _, path in Digest._get_submodules()]
             Shell.check(
-                "git submodule update --depth=1 --single-branch --jobs 8",
+                "xargs --max-procs=8 --null --max-args=1 "
+                "git submodule update --depth=1 --single-branch --",
+                stdin_str="\0".join(paths) + "\0",
                 verbose=True,
                 strict=True,
                 retries=3,

@@ -1759,9 +1759,19 @@
         // cortage. ext.cortages is a list of ordered [head, ..., tail] chains.
         let hoveredCortage = new Set();
 
+        // Logical (CSS-px) canvas size. The backing store is scaled by the
+        // device pixel ratio so text and thin lines stay crisp on HiDPI
+        // screens; all drawing below works in these logical coordinates.
+        let cssW = 0, cssH = 0;
+
         function resizeCanvas() {
-            canvas.width = widget.clientWidth;
-            canvas.height = totalHeight;
+            const dpr = window.devicePixelRatio || 1;
+            cssW = widget.clientWidth;
+            cssH = totalHeight;
+            canvas.width = Math.round(cssW * dpr);
+            canvas.height = Math.round(cssH * dpr);
+            canvas.style.width = cssW + "px";
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             drawTimeline();
         }
         resizeCanvas();
@@ -1778,66 +1788,54 @@
         }
 
         function drawTimeline() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.clearRect(0, 0, cssW, cssH);
             taskRects = []; // Reset the array instead of declaring a new one
             const failedMarkers = [];
 
             const minStartTime = runtimeCache.json0.start_time;
             const currentUtcTimestamp = Date.now() / 1000;
             const maxTime = runtimeCache.json0?.duration ?? (currentUtcTimestamp - minStartTime);
-            const scaleX = canvas.width / maxTime;
+            const scaleX = cssW / maxTime;
 
             // Draw highlight background for hovered row
             if (hoveredIndex >= 0) {
                 const hy = hoveredIndex * (lineWidth + padding) - padding;
                 const isDark = document.body.classList.contains('night-theme');
                 ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.1)';
-                ctx.fillRect(0, hy, canvas.width, lineWidth + 2 * padding);
+                ctx.fillRect(0, hy, cssW, lineWidth + 2 * padding);
             }
 
-            // Mark related rows with solid edge bars instead of tinting the
-            // whole line (which washed out the bars). Each relation gets its own
-            // colour and its own slot so a row can carry several at once:
-            //   needs (upstream)    -> amber bar, left edge
-            //   needed by (downstr.)-> blue bar, right edge
-            //   cortage member      -> teal bar, left edge but offset inward so
-            //                          it sits beside a needs bar without overlap
-            const markW = 4;                 // bar thickness
-            const cortageX = markW + 2;      // offset slot for the cortage bar
-            if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
-                results.forEach((task, index) => {
-                    const ry = index * (lineWidth + padding) - padding;
-                    const rh = lineWidth + 2 * padding;
-                    if (hoveredRequires.has(task.name)) {
-                        ctx.fillStyle = 'rgba(255, 180, 0, 1)';   // needs (upstream)
-                        ctx.fillRect(0, ry, markW, rh);
-                    } else if (hoveredRequiredBy.has(task.name)) {
-                        ctx.fillStyle = 'rgba(0, 160, 255, 1)';   // needed by (downstream)
-                        ctx.fillRect(canvas.width - markW, ry, markW, rh);
-                    }
-                });
-            }
+            // The needs / required-by relations are drawn later as thin ticks
+            // flanking the vertical time-cursor (see the hoverX block below) so
+            // they read against the guide line the pointer already carries.
 
-            // Mark every member of the hovered row's cortage with a teal bar in
-            // the offset slot, and join the members with a connector so the
-            // chain reads as one group even when the rows aren't adjacent.
+            // Mark every member of the hovered row's cortage with a thin,
+            // high-contrast tick in the offset slot, and join the members with a
+            // connector so the chain reads as one group even when the rows
+            // aren't adjacent. Contrast (black/white) instead of a tinted bar
+            // keeps the marks legible over any task colour.
+            const cortageX = 2;              // offset slot for the cortage tick
+            const cortageW = 2;              // tick thickness
             if (hoveredCortage.size > 0) {
+                const isDark = document.body.classList.contains('night-theme');
+                const cortageColor = isDark ? 'rgba(255, 255, 255, 0.95)'
+                                            : 'rgba(0, 0, 0, 0.9)';
                 const memberYs = [];
                 results.forEach((task, index) => {
                     if (!hoveredCortage.has(task.name)) return;
                     const ry = index * (lineWidth + padding) - padding;
                     const rh = lineWidth + 2 * padding;
-                    ctx.fillStyle = 'rgba(0, 230, 160, 1)';   // cortage member
-                    ctx.fillRect(cortageX, ry, markW, rh);
+                    ctx.fillStyle = cortageColor;
+                    ctx.fillRect(cortageX, ry, cortageW, rh);
                     memberYs.push(ry + rh / 2);
                 });
                 if (memberYs.length > 1) {
                     memberYs.sort((a, b) => a - b);
-                    ctx.strokeStyle = 'rgba(0, 230, 160, 1)';
-                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = cortageColor;
+                    ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(cortageX + markW / 2, memberYs[0]);
-                    ctx.lineTo(cortageX + markW / 2, memberYs[memberYs.length - 1]);
+                    ctx.moveTo(cortageX + cortageW / 2, memberYs[0]);
+                    ctx.lineTo(cortageX + cortageW / 2, memberYs[memberYs.length - 1]);
                     ctx.stroke();
                 }
             }
@@ -1849,7 +1847,7 @@
                 let x, width, color;
                 if (task.start_time === null) {
                     x = 0;
-                    width = canvas.width;
+                    width = cssW;
                     const getCss = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
                     const sl = (task.status || '').toLowerCase();
                     color = sl === "pending" ? getCss('--pending-bar-color') : getCss('--skipped-bar-color');
@@ -1891,15 +1889,46 @@
             // position with a floating "+Nh Mm Ss" label showing how far into
             // the run that column is. Drawn on the canvas only, so it never
             // reflows the page.
-            if (hoverX >= 0 && hoverX <= canvas.width) {
+            if (hoverX >= 0 && hoverX <= cssW) {
                 const isDark = document.body.classList.contains('night-theme');
+                const gx = Math.round(hoverX) + 0.5;   // snap guide to a crisp line
+                // Same thin, high-contrast stroke for the guide and its ticks.
+                const guideColor = isDark ? 'rgba(255, 255, 255, 0.55)' : 'rgba(0, 0, 0, 0.45)';
+
+                // Relation ticks on the guide: thin horizontal marks (ruler
+                // style) stepping off the cursor on each related row — the
+                // hovered row's needs reach to the left, the jobs it's
+                // required-by reach to the right. Same line as the guide.
+                if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
+                    const len = 7;    // tick length along the row
+                    const gap = 1;    // distance from the guide line
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = guideColor;
+                    results.forEach((task, index) => {
+                        const ry = index * (lineWidth + padding) - padding;
+                        const rh = lineWidth + 2 * padding;
+                        const cy = Math.round(ry + rh / 2) + 0.5;   // crisp 1px line
+                        if (hoveredRequires.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx - gap, cy);
+                            ctx.lineTo(gx - gap - len, cy);
+                            ctx.stroke();
+                        } else if (hoveredRequiredBy.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx + gap, cy);
+                            ctx.lineTo(gx + gap + len, cy);
+                            ctx.stroke();
+                        }
+                    });
+                }
+
                 // Guide line.
                 ctx.save();
                 ctx.beginPath();
-                ctx.moveTo(hoverX + 0.5, 0);
-                ctx.lineTo(hoverX + 0.5, canvas.height);
+                ctx.moveTo(gx, 0);
+                ctx.lineTo(gx, cssH);
                 ctx.lineWidth = 1;
-                ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.55)' : 'rgba(0, 0, 0, 0.45)';
+                ctx.strokeStyle = guideColor;
                 ctx.stroke();
 
                 // Offset label. maxTime/scaleX are in seconds from run start.
@@ -1912,9 +1941,10 @@
                 const boxW = tw + padX * 2;
                 const boxH = 11 + padY * 2;
                 // Flip the label to the left of the cursor when it would overflow
-                // the right edge, so it stays fully visible.
-                let boxX = hoverX + 6;
-                if (boxX + boxW > canvas.width) boxX = hoverX - 6 - boxW;
+                // the right edge, so it stays fully visible. Round to whole pixels
+                // so the box and text stay sharp on HiDPI screens.
+                let boxX = Math.round(hoverX + 6);
+                if (boxX + boxW > cssW) boxX = Math.round(hoverX - 6 - boxW);
                 if (boxX < 0) boxX = 0;
                 const boxY = 2;
                 ctx.fillStyle = isDark ? 'rgba(20, 20, 20, 0.88)' : 'rgba(255, 255, 255, 0.92)';
@@ -1941,7 +1971,7 @@
             // Map CSS px to the canvas's internal coordinate space so the time
             // label lines up with the bars even if the two widths drift.
             const prevHoverX = hoverX;
-            hoverX = (event.clientX - rect.left) * (canvas.width / rect.width);
+            hoverX = (event.clientX - rect.left) * (cssW / rect.width);
 
             let hoveredTask = null;
             let newHoveredIndex = -1;
