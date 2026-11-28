@@ -603,6 +603,12 @@ def _drive_dag(state, check, workflow, event, advisor, report_url, is_rerun):
     # in local mode / without S3.
     state.save_snapshot()
     cancel_handled = False
+    # Log the poll cadence once here instead of printing a line every loop. This
+    # one knob governs both handoff paths: the orchestrator's sleep between S3
+    # sweeps here, and the runner-side cortage external-dep stall poll.
+    from .state import WAIT_POLL_INTERVAL_S
+
+    print(f"Poll interval (orchestrator sweep + runner cortage stall): {WAIT_POLL_INTERVAL_S}s")
     while True:
         while state.not_finished():
             if state.sweep_rerun():

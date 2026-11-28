@@ -1901,22 +1901,23 @@
                 // required-by reach to the right. Same line as the guide.
                 if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
                     const len = 7;    // tick length along the row
-                    const gap = 1;    // distance from the guide line
                     ctx.lineWidth = 1;
                     ctx.strokeStyle = guideColor;
                     results.forEach((task, index) => {
-                        const ry = index * (lineWidth + padding) - padding;
-                        const rh = lineWidth + 2 * padding;
-                        const cy = Math.round(ry + rh / 2) + 0.5;   // crisp 1px line
+                        // Aim at the middle of the job bar (nudged up a touch),
+                        // and start right on the guide so the tick reads as a
+                        // branch off the vertical line.
+                        const barMid = index * (lineWidth + padding) + lineWidth / 2;
+                        const cy = Math.round(barMid) - 0.5;
                         if (hoveredRequires.has(task.name)) {
                             ctx.beginPath();
-                            ctx.moveTo(gx - gap, cy);
-                            ctx.lineTo(gx - gap - len, cy);
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx - len, cy);
                             ctx.stroke();
                         } else if (hoveredRequiredBy.has(task.name)) {
                             ctx.beginPath();
-                            ctx.moveTo(gx + gap, cy);
-                            ctx.lineTo(gx + gap + len, cy);
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx + len, cy);
                             ctx.stroke();
                         }
                     });
