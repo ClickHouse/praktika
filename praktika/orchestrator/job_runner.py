@@ -402,14 +402,23 @@ def run_job(task, gh_token=None, local=False, timestamp=False):
     job = _resolve_job(workflow, job_name)
     if job is None:
         return 1
-    return _run_single(
+    # Single job: final.json publish failure strands it until the liveness timeout
+    # (no redelivery), same as before — there are no later members to protect, so
+    # the publish flag is not actionable here.
+    rc, _final_published = _run_single(
         task, workflow, job, gh_token=gh_token, local=local, timestamp=timestamp
     )
+    return rc
 
 
 def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False):
     """Run one resolved job through ``Runner.run`` and publish its ``final.json``.
-    Returns the job exit code (0 = success)."""
+
+    Returns ``(rc, final_published)``: the job exit code (0 = success) and whether
+    the terminal ``final.json`` was durably written. ``final_published`` is True when
+    there is nothing to publish (local run / no final key). A False means the
+    orchestrator will not see this job finalize — the cortage driver uses it to stop
+    advancing the chain so later members don't run behind a stranded member."""
     # Rebuild environment.json for THIS job (JOB_NAME etc.) — cheap and idempotent;
     # necessary per-member when driving a cortage chain.
     _build_ci_environment(task, job_name=job.name, local_run=local)
@@ -503,6 +512,8 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
     # still picks the result up.
     final_bucket = task.get("final_state_s3_bucket", "")
     final_key = task.get("final_state_s3_key", "")
+    # True unless there is a final.json to write and the write never lands.
+    final_published = True
 
     # Link the controller's full per-job log (clone/restore/dispatch/teardown),
     # which the controller uploads next to final.json after this process exits.
@@ -594,8 +605,9 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
                 f"  [error] final state write failed after {attempts} attempts: "
                 f"{type(last_err).__name__}: {last_err}"
             )
+        final_published = last_err is None
 
-    return rc
+    return rc, final_published
 
 
 # --------------------------------------------------------------------------
@@ -793,6 +805,48 @@ def _clear_hb_pointer():
         print(f"  [warn] could not clear heartbeat pointer: {type(e).__name__}: {e}")
 
 
+# Filename (in the shared ci/tmp) listing cortage members that ACTUALLY ran on
+# this runner. A later member's _pre_run (runner.py) reads it to tell a required
+# artifact already materialized locally by an earlier member (skip download) from
+# one that must still come from S3 because its producer was cache/filter-skipped
+# or ran on a different runner before an infra-resume. See docs/cortage-jobs.md.
+_CORTAGE_RAN_NAME = "cortage_ran.json"
+
+
+def _clear_cortage_ran():
+    """Drop any stale ran-marker at chain start so this invocation rebuilds it from
+    scratch (a predecessor's local files are only trusted when THIS run recorded it
+    as having run — never a leftover from an earlier run on the same disk)."""
+    from ..settings import Settings
+
+    try:
+        (Path(Settings.TEMP_DIR) / _CORTAGE_RAN_NAME).unlink()
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"  [warn] could not clear cortage-ran marker: {type(e).__name__}: {e}")
+
+
+def _record_cortage_ran(member_name):
+    """Append ``member_name`` to the ran-marker so the NEXT member's _pre_run knows
+    this member's artifacts are on local disk and skips their S3 download."""
+    from ..settings import Settings
+
+    path = Path(Settings.TEMP_DIR) / _CORTAGE_RAN_NAME
+    try:
+        names = []
+        if path.is_file():
+            with open(path, "r", encoding="utf-8") as f:
+                names = json.load(f) or []
+        if member_name not in names:
+            names.append(member_name)
+        Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(names, f)
+    except Exception as e:
+        print(f"  [warn] could not record cortage-ran member: {type(e).__name__}: {e}")
+
+
 def _wait_external_deps(
     s3, bucket, state_key, external_deps, member_name, hb_key, always_run=False
 ):
@@ -917,6 +971,9 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
     failed_or_skipped = set()
     overall_rc = 0
     carried_env = task.get("environment")
+    # Rebuild the ran-marker from scratch: only members this invocation actually
+    # runs are trusted as having their outputs on local disk (see _record_cortage_ran).
+    _clear_cortage_ran()
 
     for member_name in members:
         is_entry = member_name == start_name
@@ -1027,10 +1084,41 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
                 continue
             _write_hb_pointer(member_task["heartbeat_s3_key"], phase="running_job")
 
-        rc = _run_single(
+        # Rerun metadata is PER-member: `dict(task)` cloned the entry's rerun_count /
+        # run_attempt_started_at, but a rerun cascade can reset members with different
+        # prior counts (e.g. A rerun twice, B once → 3 and 2). Take each non-entry
+        # member's authoritative values from state.json so _build_ci_environment
+        # exposes the right RUN_ATTEMPT / RUN_ATTEMPT_STARTED_AT (rerun test selection,
+        # CIDB attribution) and the member's final.json records its own count. The
+        # entry keeps the values it was dispatched with.
+        if not is_entry:
+            member_state = state_jobs.get(member_name) or {}
+            member_task["rerun_count"] = int(member_state.get("rerun_count") or 0)
+            member_task["run_attempt_started_at"] = float(
+                member_state.get("run_attempt_started_at") or 0.0
+            )
+
+        rc, final_published = _run_single(
             member_task, workflow, member, gh_token=gh_token, local=False, timestamp=timestamp
         )
         overall_rc = max(overall_rc, rc)
+        # This member ran here, so its artifacts are on this runner's disk — let
+        # later members skip the S3 download for them (runner.py _pre_run).
+        _record_cortage_ran(member_name)
+        # A member whose final.json never landed is NOT finalized to the
+        # orchestrator (it will only be declared dead at the liveness timeout). Do
+        # NOT advance to later members: running them would produce side effects for
+        # a chain stranded behind an unfinalized member and race its eventual
+        # finalization. Stop the chain and surface an infra failure instead.
+        if not final_published:
+            print(
+                f"ERROR: cortage member [{member_name}] final state could not be "
+                f"published — stopping the chain so later members do not run behind "
+                f"an unfinalized member (the orchestrator resolves the stranded "
+                f"member via its liveness timeout)"
+            )
+            overall_rc = max(overall_rc, 1)
+            break
         # Only a BLOCKING failure blocks downstream members: a member whose Result
         # sets do_not_block_pipeline_on_failure is success-equivalent to the
         # orchestrator (get_ready), which makes its dependents ready — so we must

@@ -41,7 +41,13 @@ def _job(name, always_run=False):
 def _make_state(s3, statuses, always_run=()):
     """Build a WorkflowState for the linear DAG A -> B -> C with given statuses."""
     state = WorkflowState.__new__(WorkflowState)
-    state.workflow = types.SimpleNamespace(name="PR")
+    # A -> B -> C is a plain data DAG, not a cortage: each job is its own 1-element
+    # chain, so apply_rerun's cortage-driver deferral guard is inert here.
+    state.workflow = types.SimpleNamespace(
+        name="PR",
+        cortage_head_name=lambda name: name,
+        get_cortage_chain=lambda name: [name],
+    )
     state.local_mode = False
     state._s3 = s3
     state._cancel_s3_bucket = "test-bucket"
@@ -888,3 +894,35 @@ def test_override_repo_snapshot_replaces_pinned_value():
     # Empty override is a no-op (a plain resume passes nothing to override).
     state.override_repo_snapshot("", "")
     assert state._snapshot_sha == "fresh"
+
+
+def test_apply_rerun_defers_cortage_member_while_driver_active():
+    """A re-run must not dispatch a fresh chain driver for a reset cortage member
+    while the ORIGINAL driver is still walking the chain — an in-flight later member
+    (no final.json yet) would be run a second time. The reset is deferred and
+    returned as `failed` so sweep_rerun retries once the driver leaves."""
+    s3 = _FakeS3()
+    # A -> B -> C are one cortage; A finished (FAILURE), B/C still in flight on the
+    # original driver.
+    state = _make_state(
+        s3,
+        {"A": JobStatus.FAILURE, "B": JobStatus.RUNNING, "C": JobStatus.QUEUED},
+    )
+    state.workflow.cortage_head_name = lambda name: "A"
+    state.workflow.get_cortage_chain = lambda name: ["A", "B", "C"]
+
+    reset, failed = state.apply_rerun(["A"])
+    assert reset == set()
+    assert failed == {"A"}  # retained, not consumed
+    # Untouched: still terminal, counter not bumped (so no re-dispatch).
+    assert state.jobs["A"].status == JobStatus.FAILURE
+    assert state.jobs["A"].rerun_count == 0
+
+    # Driver has now left the chain (all members terminal) -> the retry resets A.
+    state.jobs["B"].status = JobStatus.SUCCESS
+    state.jobs["C"].status = JobStatus.SUCCESS
+    reset2, failed2 = state.apply_rerun(["A"])
+    assert reset2 == {"A"}
+    assert failed2 == set()
+    assert state.jobs["A"].status == JobStatus.PENDING
+    assert state.jobs["A"].rerun_count == 1

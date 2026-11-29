@@ -117,13 +117,16 @@ a member the driver never reaches; a heartbeat then flips it to RUNNING normally
   (one `orchestrate job` invocation).
 
 **Artifacts** (`praktika/runner.py` `_pre_run`)
-- An artifact from an earlier member is reused from the shared `ci/tmp` — the S3
-  download is skipped when the producing member's file is present at its **configured
-  `artifact.path`** (its provenance, not a same-basename file another step may have
-  left in `INPUT_DIR`); it's copied to where a download would place it so the
-  consumer finds it identically. If it's absent (the producer was a cache-hit skip,
-  or an infra-rerun resumed on a fresh `ci/tmp`), it falls back to the normal S3
-  download. Producers still upload to S3 for external consumers.
+- An artifact from an earlier member that **actually ran on this runner** is already
+  on local disk (shared, un-cleaned `ci/tmp`), so its S3 download is **skipped
+  entirely — there is no S3 fallback for it**. The consuming job script is
+  responsible for reading it from its known workspace location (the path the
+  producer wrote), not from `INPUT_DIR`. The chain driver records the members it ran
+  in `ci/tmp/cortage_ran.json`; `_pre_run` consults it.
+- A predecessor that did **not** run here — cache-hit/filter-skipped, or ran on a
+  different runner before an infra-resume on a fresh `ci/tmp` — has its output only
+  in S3 and is downloaded normally. Producers still upload to S3 for these and for
+  external (non-cortage) consumers.
 
 ### Stalling (external deps)
 

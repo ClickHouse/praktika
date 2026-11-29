@@ -2202,6 +2202,34 @@ class WorkflowState:
                 ):
                     to_reset.add(dep)
                     frontier.append(dep)
+        # Cortage safety: a re-run must not dispatch a fresh chain driver for a reset
+        # member while the ORIGINAL driver is still walking the same cortage. The
+        # driver is active as long as some member is in flight (QUEUED/RUNNING) and is
+        # NOT itself being reset. Dispatching now (see kick()'s is_rerun_entry) would
+        # let the new driver reach that in-flight member — whose final.json is not
+        # present yet — and run it a second time, duplicating side effects and racing
+        # final-state writes. Defer every reset in such a cortage and return it as
+        # `failed` so sweep_rerun retries once the driver has left the chain (all
+        # members terminal). The defer condition is transient, so it resolves itself.
+        deferred = set()
+        for head in {self.workflow.cortage_head_name(n) for n in to_reset}:
+            chain = self.workflow.get_cortage_chain(head)
+            if len(chain) <= 1:
+                continue  # not a cortage
+            driver_active = any(
+                m in self.jobs
+                and m not in to_reset
+                and self.jobs[m].status in (JobStatus.QUEUED, JobStatus.RUNNING)
+                for m in chain
+            )
+            if driver_active:
+                deferred |= {m for m in chain if m in to_reset}
+        if deferred:
+            print(
+                f"[RERUN] deferring {sorted(deferred)}: original cortage driver still "
+                f"walking the chain — will retry once it leaves (all members terminal)"
+            )
+            to_reset -= deferred
         # One timestamp for the whole re-run batch so all jobs reset together
         # agree on the test-selection cutoff (mirrors GitHub Actions, where every
         # job in a re-run shares the attempt's run_started_at).
@@ -2209,9 +2237,10 @@ class WorkflowState:
         reset_ok = {
             name for name in to_reset if self._reset_job(name, attempt_started_at)
         }
-        # Whatever we meant to reset but couldn't (only reason: _reset_job
-        # returned False) must be retried, not consumed.
-        failed = to_reset - reset_ok
+        # Whatever we meant to reset but couldn't — _reset_job returned False (stale
+        # final.json), or we deferred it behind a live cortage driver — must be
+        # retried, not consumed.
+        failed = (to_reset - reset_ok) | deferred
         return reset_ok, failed
 
     def _reset_job(self, name, attempt_started_at):
