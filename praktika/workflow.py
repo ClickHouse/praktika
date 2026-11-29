@@ -171,6 +171,14 @@ class Workflow:
         # Job aliases for easy job reference with `praktika run job_alias --test TEST_NAME` in local environment
         job_aliases: Dict[str, str] = field(default_factory=dict)
         # Backward-compatible extension bucket for future workflow-level knobs.
+        # Recognized keys:
+        #   "enable_git_history" (bool): Config Workflow unshallows the repo and
+        #       fetches the base branch (off by default; needed for full git
+        #       metadata — PR author lists, pre-merge commit messages).
+        #   "run_config_on_orchestrator" (bool): run the Config Workflow inline on
+        #       the orchestrator host instead of a runner pool, skipping a runner
+        #       round-trip. Trades the sacrificial-runner isolation of Config's
+        #       pre_hooks/digest work for lower latency — trusted repos only.
         ext: Dict[str, Any] = field(default_factory=dict)
         # If set, every runs_on label across user-defined and Praktika-injected
         # jobs is prefixed with this string, except "self-hosted".

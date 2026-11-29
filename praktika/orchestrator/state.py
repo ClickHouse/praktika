@@ -772,8 +772,11 @@ class JobState:
                 # effective pool; the runner drives the rest of the chain from here.
                 route_runs_on = ws.workflow.cortage_effective_runs_on(head)
 
+        inline_config = ws is not None and ws._config_on_orchestrator(self)
         target = (
-            "local"
+            "orchestrator (inline)"
+            if inline_config
+            else "local"
             if ws is not None and ws.local_mode
             else _queue_for_runs_on(route_runs_on)
         )
@@ -2839,6 +2842,15 @@ class WorkflowState:
         if self.local_mode:
             return self._dispatch_local(job_state, task), ""
 
+        # Opt-in: run the Config Workflow inline on the orchestrator host instead
+        # of dispatching it to a runner pool (ext["run_config_on_orchestrator"]).
+        # The orchestrator already runs in the controller-prepared checkout at the
+        # pinned snapshot commit, so this skips a whole runner round-trip (queue
+        # wait + instance scale-out + snapshot restore) for the first job. See
+        # _dispatch_inline_ci.
+        if self._config_on_orchestrator(job_state):
+            return self._dispatch_inline_ci(job_state, task)
+
         try:
             if self._sqs is None:
                 import boto3
@@ -2898,6 +2910,58 @@ class WorkflowState:
 
         job_state.finish(success=(result.returncode == 0))
         return True
+
+    def _config_on_orchestrator(self, job_state):
+        """True when ``job_state`` is the Config Workflow job and this workflow
+        opted in to running it inline on the orchestrator host via
+        ``ext["run_config_on_orchestrator"]``.
+
+        The orchestrator process already runs in the controller-prepared checkout
+        at the pinned snapshot commit (GH auth done, S3 creds present), so the
+        Config job's prerequisites are satisfied in-process and dispatching it to a
+        runner only adds a queue wait + scale-out + snapshot restore. Off by default
+        and never in local mode (every job already runs inline there). Trades the
+        sacrificial-runner isolation of the Config job's pre_hooks/digest work for
+        lower latency, so only enable it on repos that trust that code.
+        """
+        if self.local_mode:
+            return False
+        return job_state.name == Settings.CI_CONFIG_JOB_NAME and bool(
+            getattr(self.workflow, "ext", {}).get("run_config_on_orchestrator")
+        )
+
+    def _dispatch_inline_ci(self, job_state, task):
+        """Run ``job_state`` synchronously on the orchestrator host as a CI job.
+
+        Unlike ``_dispatch_local`` (dev-sandbox, PRAKTIKA_LOCAL_RUN=1, calls
+        ``finish`` itself), this runs the real ``--ci`` job: it authenticates to
+        GitHub, posts the pending report/commit status, and — like any runner —
+        publishes ``final.json`` to S3 on exit. We leave the job QUEUED and let the
+        normal ``sweep_completions`` path read that ``final.json`` to set the job
+        Result, relay WORKFLOW_CONFIG, and call ``finish`` — identical to a
+        runner-dispatched job, just without the runner.
+
+        Returns ``(ok, reason)`` like ``_dispatch``: ``(False, reason)`` only if the
+        subprocess could not be launched (then ``kick`` fails the job). A non-zero
+        job exit is NOT a dispatch failure — the job wrote a FAIL ``final.json`` and
+        ``sweep_completions`` surfaces it.
+        """
+        import subprocess
+
+        task_file = os.path.join(
+            Settings.TEMP_DIR, f"task_{job_state.name.replace(' ', '_')}.json"
+        )
+        os.makedirs(Settings.TEMP_DIR, exist_ok=True)
+        with open(task_file, "w") as f:
+            json.dump(task, f, indent=2)
+
+        try:
+            subprocess.run(
+                ["praktika", "orchestrate", "job", task_file, "--ci"], check=False
+            )
+        except Exception as e:
+            return False, f"{type(e).__name__}: {e}"
+        return True, ""
 
     # ------------------------------------------------------------ lifecycle
 

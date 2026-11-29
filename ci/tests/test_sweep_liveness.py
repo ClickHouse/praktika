@@ -193,6 +193,9 @@ def test_dispatch_failure_to_undeployed_pool_gives_clear_message(monkeypatch):
         _repo="org/repo",
         _head_sha="sha",
         local_mode=False,
+        # Not the Config Workflow job, so it never routes to the inline-on-
+        # orchestrator path (kick() consults this to pick the dispatch target).
+        _config_on_orchestrator=lambda job_state: False,
         # Queue does not exist -> get_queue_url raised -> (False, reason).
         _dispatch=lambda job_state, target: (
             False,
