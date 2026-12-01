@@ -91,6 +91,7 @@ def _make_state(s3, statuses, always_run=()):
         js.skip_details_url = None
         js.rerun_count = 0
         js.run_attempt_started_at = 0.0
+        js.rerun_is_entry = False
         js.cancel_reason = None
         js._workflow_state = state
         state.jobs[name] = js
@@ -926,3 +927,31 @@ def test_apply_rerun_defers_cortage_member_while_driver_active():
     assert failed2 == set()
     assert state.jobs["A"].status == JobStatus.PENDING
     assert state.jobs["A"].rerun_count == 1
+
+
+def test_apply_rerun_elects_single_cortage_entry_despite_count_skew():
+    """apply_rerun must elect exactly one chain ENTRY per cortage (the earliest reset
+    member), independent of each member's historical rerun_count. Regression for the
+    second-driver case: cortage A -> B with counts A=0, B=1 both reset in one batch
+    become A=1, B=2; a count-ordering heuristic (pred.rerun_count < self.rerun_count)
+    would wrongly flag B as an entry and let it self-dispatch a second driver even
+    though A's driver already covers it."""
+    s3 = _FakeS3()
+    # A -> B are one cortage, both terminal; C is unrelated (SUCCESS, not reset).
+    state = _make_state(
+        s3,
+        {"A": JobStatus.FAILURE, "B": JobStatus.FAILURE, "C": JobStatus.SUCCESS},
+    )
+    state.workflow.cortage_head_name = lambda name: "A"
+    state.workflow.get_cortage_chain = lambda name: ["A", "B"]
+    # B carries a higher historical count than A (independent earlier reruns).
+    state.jobs["B"].rerun_count = 1
+
+    reset, failed = state.apply_rerun(["A", "B"])
+    assert reset == {"A", "B"}
+    assert failed == set()
+    assert state.jobs["A"].rerun_count == 1
+    assert state.jobs["B"].rerun_count == 2  # 2 > 1, yet B is NOT the entry
+    # Exactly one entry, and it is the earliest chain member.
+    assert state.jobs["A"].rerun_is_entry is True
+    assert state.jobs["B"].rerun_is_entry is False

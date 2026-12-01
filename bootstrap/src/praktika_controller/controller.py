@@ -939,6 +939,20 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
         if rc != 0 and stderr_output:
             log.error(stderr_output.rstrip())
 
+        # An infra failure (e.g. the job ran but its final.json could not be
+        # published to S3) is retryable on a fresh attempt: raise so the poll loop
+        # releases the message for redelivery (and, after INFRA_FAILURE_MAX_RECEIVES,
+        # writes a terminal infra-failure final state). Distinct from an ordinary red
+        # build (rc=1), which is a real result the orchestrator consumes. Mirrors the
+        # orchestrator (workflow) path above. For a cortage this re-drives the whole
+        # chain: finalized members resume, the unpublished one re-runs/republishes.
+        if rc == INFRA_EXIT_CODE:
+            raise InfraOrchestrationError(
+                f"job infra failure (rc={INFRA_EXIT_CODE}) for {job_name!r} on "
+                f"attempt {receive_count}: "
+                f"{stderr_output.strip()[:300] if stderr_output else ''}"
+            )
+
         return {
             "status": "ok" if rc == 0 else "error",
             "pr": pr_number,

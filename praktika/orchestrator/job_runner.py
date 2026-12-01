@@ -24,6 +24,7 @@ import os
 import time
 from pathlib import Path
 
+from . import INFRA_EXIT_CODE
 from ..mangle import _get_workflows
 from ..runner import Runner
 
@@ -402,13 +403,14 @@ def run_job(task, gh_token=None, local=False, timestamp=False):
     job = _resolve_job(workflow, job_name)
     if job is None:
         return 1
-    # Single job: final.json publish failure strands it until the liveness timeout
-    # (no redelivery), same as before — there are no later members to protect, so
-    # the publish flag is not actionable here.
-    rc, _final_published = _run_single(
+    # Single job: if final.json could not be published, exit INFRA_EXIT_CODE so the
+    # controller releases the SQS message for redelivery (handle_task mirrors the
+    # orchestrator path) and a fresh attempt re-runs and republishes, instead of the
+    # orchestrator waiting out the liveness timeout for a result that never lands.
+    rc, final_published = _run_single(
         task, workflow, job, gh_token=gh_token, local=local, timestamp=timestamp
     )
-    return rc
+    return rc if final_published else INFRA_EXIT_CODE
 
 
 def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False):
@@ -1106,18 +1108,21 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
         # later members skip the S3 download for them (runner.py _pre_run).
         _record_cortage_ran(member_name)
         # A member whose final.json never landed is NOT finalized to the
-        # orchestrator (it will only be declared dead at the liveness timeout). Do
-        # NOT advance to later members: running them would produce side effects for
-        # a chain stranded behind an unfinalized member and race its eventual
-        # finalization. Stop the chain and surface an infra failure instead.
+        # orchestrator. Stop the chain (do not run later members behind an
+        # unfinalized member and race its finalization) AND exit INFRA_EXIT_CODE so
+        # the controller redelivers the entry task: a fresh driver resumes the
+        # finalized members, re-runs and republishes this one, and drives the tail
+        # under a single owner. Breaking alone would let handle_task ack the message,
+        # stranding the tail (its ordering-only successors get suppressed by kick()'s
+        # driver-dispatched check even though this driver has exited). 100 > 1 wins
+        # the max(), matching the orchestrator's 0 < 1 < INFRA_EXIT_CODE severity.
         if not final_published:
             print(
                 f"ERROR: cortage member [{member_name}] final state could not be "
-                f"published — stopping the chain so later members do not run behind "
-                f"an unfinalized member (the orchestrator resolves the stranded "
-                f"member via its liveness timeout)"
+                f"published — stopping the chain and exiting INFRA_EXIT_CODE so the "
+                f"controller redelivers the chain to a fresh driver"
             )
-            overall_rc = max(overall_rc, 1)
+            overall_rc = max(overall_rc, INFRA_EXIT_CODE)
             break
         # Only a BLOCKING failure blocks downstream members: a member whose Result
         # sets do_not_block_pipeline_on_failure is success-equivalent to the

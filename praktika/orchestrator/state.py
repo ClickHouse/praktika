@@ -525,6 +525,14 @@ class JobState:
         # test selection pins its CIDB cutoff to the re-run; 0 on first attempt.
         # Persisted in the run snapshot so it survives an orchestrator restart.
         self.run_attempt_started_at = 0.0
+        # Cortage re-run ownership, set by apply_rerun for a reset member: True on
+        # the single member it elects as the chain ENTRY (the earliest reset member
+        # of its cortage), False on later reset members that the entry's driver
+        # covers. kick() reads this instead of inferring entry status from
+        # rerun_count ordering (which mis-elects a second entry when members enter a
+        # reset batch with different historical counts). Persisted in the snapshot so
+        # a mid-rerun orchestrator restart does not lose who drives the chain.
+        self.rerun_is_entry = False
 
     @property
     def name(self):
@@ -723,15 +731,16 @@ class JobState:
                 )
                 # A re-run resets a member (and its failed downstream) to PENDING and
                 # deletes its final.json (_reset_job); the original chain driver is
-                # already gone. The EARLIEST reset member — its chain predecessor was
-                # NOT part of this re-run — must be dispatched as a fresh entry so a
-                # runner resumes the chain from it; later reset members are then
-                # covered by that new driver and stay suppressed.
-                pred = chain[idx - 1] if idx > 0 else None
-                is_rerun_entry = self.rerun_count > 0 and (
-                    pred is None
-                    or getattr(ws.jobs.get(pred), "rerun_count", 0) < self.rerun_count
-                )
+                # already gone. apply_rerun elects exactly one reset member per cortage
+                # as the chain ENTRY (rerun_is_entry) — the earliest reset member,
+                # whose predecessor was NOT part of this re-run — to be dispatched as a
+                # fresh entry so a runner resumes the chain from it; later reset members
+                # are covered by that new driver and stay suppressed. We read that
+                # explicit flag rather than inferring entry status from rerun_count
+                # ordering, which mis-elects a second entry when members enter a reset
+                # batch with different historical counts (e.g. A=1, B=2 → B wrongly
+                # looks like an entry even though A's driver already covers it).
+                is_rerun_entry = self.rerun_is_entry
                 if driver_dispatched and not is_rerun_entry:
                     # The chain driver runs this member back-to-back on the shared
                     # runner — there is no queue wait — so show it in_progress right
@@ -2044,6 +2053,7 @@ class WorkflowState:
                     "skip_details_url": js.skip_details_url,
                     "rerun_count": js.rerun_count,
                     "run_attempt_started_at": js.run_attempt_started_at,
+                    "rerun_is_entry": js.rerun_is_entry,
                 }
                 for name, js in self.jobs.items()
             },
@@ -2137,6 +2147,7 @@ class WorkflowState:
             js.skip_details_url = rec.get("skip_details_url")
             js.rerun_count = rec.get("rerun_count", 0) or 0
             js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
+            js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -2237,6 +2248,19 @@ class WorkflowState:
         reset_ok = {
             name for name in to_reset if self._reset_job(name, attempt_started_at)
         }
+        # Elect the chain ENTRY among the members actually reset this batch: exactly
+        # one per cortage, the earliest in chain order. kick() dispatches only that
+        # member as a fresh entry; the rest are driven by it. This replaces inferring
+        # entry status from rerun_count ordering (which mis-elects a second entry when
+        # members enter the batch with different historical counts). _reset_job
+        # already defaulted the flag to False, so non-entry members need no clear.
+        for head in {self.workflow.cortage_head_name(n) for n in reset_ok}:
+            chain = self.workflow.get_cortage_chain(head)
+            if len(chain) <= 1:
+                continue  # not a cortage
+            entry = next((m for m in chain if m in reset_ok), None)
+            if entry is not None:
+                self.jobs[entry].rerun_is_entry = True
         # Whatever we meant to reset but couldn't — _reset_job returned False (stale
         # final.json), or we deferred it behind a live cortage driver — must be
         # retried, not consumed.
@@ -2286,6 +2310,10 @@ class WorkflowState:
         js.filter_reason = None
         js.rerun_count += 1
         js.run_attempt_started_at = attempt_started_at
+        # Default: not the chain entry. apply_rerun elects exactly one entry per
+        # cortage among the members it reset (see below); clearing it here means a
+        # member demoted out of entry on a later re-run does not keep a stale True.
+        js.rerun_is_entry = False
         # Post a NEW check run for the re-run instead of reusing the old one.
         # GitHub does NOT allow un-completing a check: PATCHing a completed check
         # back to queued/in_progress is silently ignored (status stays
