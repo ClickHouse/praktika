@@ -16,8 +16,8 @@ class _FakeHeartbeat:
         phase = fields.get("phase", "?")
         self.events.append(f"heartbeat.update:{phase}")
 
-    def set_pointer_file(self, path):
-        # Job chain heartbeat pointer; no-op for the fake.
+    def set_heartbeat_file(self, path):
+        # Job chain heartbeat file; no-op for the fake.
         pass
 
     def stop(self):

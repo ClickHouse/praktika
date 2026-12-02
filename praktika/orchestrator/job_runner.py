@@ -633,9 +633,9 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
 # Job chain driver (see docs/job-chains.md)
 # --------------------------------------------------------------------------
 
-# Filename (in the shared ci/tmp) of the heartbeat pointer the controller's
-# Heartbeat follows. Must match controller.py's set_pointer_file path.
-_HB_POINTER_NAME = "job_chain_heartbeat.json"
+# Filename (in the shared ci/tmp) of the heartbeat file the controller's
+# Heartbeat follows. Must match controller.py's set_heartbeat_file path.
+_HEARTBEAT_FILE_NAME = "job_chain_heartbeat.json"
 _DEP_SUCCESS_STATUSES = {"success", "skipped"}
 _DEP_FAIL_STATUSES = {"failure", "cancelled", "error", "dropped"}
 
@@ -819,29 +819,29 @@ def _dep_job_names(job, provider_map, all_job_names):
     return names
 
 
-def _write_hb_pointer(heartbeat_s3_key, phase):
+def _write_heartbeat_file(heartbeat_s3_key, phase):
     """Point the controller's Heartbeat at the current member's key + phase."""
     from ..settings import Settings
 
     try:
         Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
         with open(
-            Path(Settings.TEMP_DIR) / _HB_POINTER_NAME, "w", encoding="utf-8"
+            Path(Settings.TEMP_DIR) / _HEARTBEAT_FILE_NAME, "w", encoding="utf-8"
         ) as f:
             json.dump({"heartbeat_s3_key": heartbeat_s3_key, "phase": phase}, f)
     except Exception as e:
-        print(f"  [warn] could not write heartbeat pointer: {type(e).__name__}: {e}")
+        print(f"  [warn] could not write heartbeat file: {type(e).__name__}: {e}")
 
 
-def _clear_hb_pointer():
+def _clear_heartbeat_file():
     from ..settings import Settings
 
     try:
-        (Path(Settings.TEMP_DIR) / _HB_POINTER_NAME).unlink()
+        (Path(Settings.TEMP_DIR) / _HEARTBEAT_FILE_NAME).unlink()
     except FileNotFoundError:
         pass
     except Exception as e:
-        print(f"  [warn] could not clear heartbeat pointer: {type(e).__name__}: {e}")
+        print(f"  [warn] could not clear heartbeat file: {type(e).__name__}: {e}")
 
 
 # Filename (in the shared ci/tmp) listing job chain members that ACTUALLY ran on
@@ -899,7 +899,7 @@ def _wait_external_deps(
                      still pending: the orchestrator has NOT cancelled it, so the
                      caller must publish a terminal failure for it.
     No-op → "ok" when there are no external deps. While stalled it keeps the
-    heartbeat pointer on this member with a phase naming what it waits on, so the
+    heartbeat file on this member with a phase naming what it waits on, so the
     controller's heartbeat surfaces the stall.
 
     `always_run` members (e.g. Finish Workflow) must run regardless of how the
@@ -955,7 +955,7 @@ def _wait_external_deps(
             f"Job chain: member [{member_name}] stalling on {pending} "
             f"({waited}s elapsed)"
         )
-        _write_hb_pointer(
+        _write_heartbeat_file(
             hb_key, phase=f"stalling: waiting on {','.join(pending)} ({waited}s)"
         )
         time.sleep(poll_interval)
@@ -1093,7 +1093,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
         if not is_entry:
             # External (non-job chain) deps weren't a dispatch gate — stall until they
             # resolve.
-            _write_hb_pointer(member_task["heartbeat_s3_key"], phase="queued")
+            _write_heartbeat_file(member_task["heartbeat_s3_key"], phase="queued")
             verdict = _wait_external_deps(
                 s3,
                 bucket,
@@ -1132,7 +1132,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
                 failed_or_skipped.add(member_name)
                 overall_rc = max(overall_rc, 1)
                 continue
-            _write_hb_pointer(member_task["heartbeat_s3_key"], phase="running_job")
+            _write_heartbeat_file(member_task["heartbeat_s3_key"], phase="running_job")
 
         # Rerun metadata is PER-member: `dict(task)` cloned the entry's rerun_count /
         # run_attempt_started_at, but a rerun cascade can reset members with different
@@ -1185,5 +1185,5 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
         if snapshot is not None:
             carried_env = snapshot
 
-    _clear_hb_pointer()
+    _clear_heartbeat_file()
     return overall_rc

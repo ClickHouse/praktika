@@ -894,10 +894,10 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
             )
 
         if cm_heartbeat is not None:
-            # Job chain: the job runner may write a pointer file (in the clone's
-            # ci/tmp) naming the current chained member's heartbeat key; the
-            # heartbeat follows it. Absent for normal jobs.
-            cm_heartbeat.set_pointer_file(
+            # Job chain: the job runner may write this file (in the clone's ci/tmp)
+            # naming the live chained member's heartbeat key; the heartbeat follows
+            # it. Absent for normal jobs.
+            cm_heartbeat.set_heartbeat_file(
                 os.path.join(clone_dir, "ci", "tmp", "job_chain_heartbeat.json")
             )
             cm_heartbeat.update(phase="resolving_runtime")
