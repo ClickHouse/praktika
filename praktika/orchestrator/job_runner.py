@@ -29,6 +29,14 @@ from ..mangle import _get_workflows
 from ..runner import Runner
 
 
+class JobChainInfraError(RuntimeError):
+    """A job-chain infra failure the runner cannot safely work around (e.g. a
+    member's terminal state could neither be read on resume nor published). It must
+    NOT be treated as an ordinary red job: run_job converts it to INFRA_EXIT_CODE so
+    the controller redelivers the chain to a fresh driver instead of acking the sole
+    SQS message and stranding the tail."""
+
+
 def _read_env_file():
     """Return parsed ci/tmp/environment.json as a dict, or None if missing/unreadable."""
     from ..settings import Settings
@@ -396,9 +404,18 @@ def run_job(task, gh_token=None, local=False, timestamp=False):
     # became the chain entry. In local mode the orchestrator dispatches each job as
     # its own subprocess, so there is no chain to walk here.
     if not local and len(workflow.get_job_chain(workflow.job_chain_head_name(job_name))) > 1:
-        return _run_job_chain(
-            task, workflow, job_name, gh_token=gh_token, timestamp=timestamp
-        )
+        try:
+            return _run_job_chain(
+                task, workflow, job_name, gh_token=gh_token, timestamp=timestamp
+            )
+        except JobChainInfraError as e:
+            # A member's terminal state could not be read (resume) or published:
+            # exit INFRA_EXIT_CODE so the controller redelivers the chain to a fresh
+            # driver instead of acking the message and stranding the tail. Without
+            # this translation the subprocess exits 1 and handle_task treats it as an
+            # ordinary red result.
+            print(f"Job chain aborted (infra failure): {e}")
+            return INFRA_EXIT_CODE
 
     job = _resolve_job(workflow, job_name)
     if job is None:
@@ -664,7 +681,7 @@ def _load_final(s3, bucket, key):
             last_err = e
             if attempt + 1 < attempts:
                 time.sleep(min(2 ** attempt, 10))
-    raise RuntimeError(
+    raise JobChainInfraError(
         f"could not read job chain member final state s3://{bucket}/{key} after "
         f"{attempts} attempts; aborting the chain instead of risking a re-run of an "
         f"already-finalized member: {type(last_err).__name__}: {last_err}"
@@ -706,35 +723,55 @@ def _is_blocking_failure(job_name):
 def _write_terminal_failure(s3, member_task, info):
     """Publish a terminal FAILURE ``final.json`` for a member the runner won't run
     (e.g. an external-dep stall that timed out). Without it the orchestrator — which
-    never cancelled the member — would wait out the much longer liveness timeout."""
+    never cancelled the member — would wait out the much longer liveness timeout.
+
+    Returns True once the state is durably published (or there is nothing to publish),
+    False if every attempt failed. A False must stop the chain and redeliver (same as
+    a failed completion publish): continuing would strand the tail behind a member the
+    orchestrator never sees finalize."""
     bucket = member_task.get("final_state_s3_bucket") or ""
     key = member_task.get("final_state_s3_key") or ""
     name = member_task.get("job_name") or ""
     if not (bucket and key):
-        return
-    try:
-        from ..result import Result
+        return True
+    from ..result import Result
 
-        res = Result.create_new(name, Result.Status.ERROR, info=info)
-        body = {
-            "type": "job_completion",
-            "job_name": name,
-            "rc": 1,
-            "ts": time.time(),
-            "result": Result.to_dict(res),
-        }
-        s3.put_object(
-            Bucket=bucket,
-            Key=key,
-            Body=json.dumps(body).encode(),
-            ContentType="application/json",
-        )
-        print(f"Job chain: wrote terminal failure for [{name}] (s3://{bucket}/{key}): {info}")
-    except Exception as e:
-        print(
-            f"  [warn] could not write terminal failure for [{name}]: "
-            f"{type(e).__name__}: {e}"
-        )
+    res = Result.create_new(name, Result.Status.ERROR, info=info)
+    body = {
+        "type": "job_completion",
+        "job_name": name,
+        "rc": 1,
+        "ts": time.time(),
+        "result": Result.to_dict(res),
+    }
+    attempts = 5
+    last_err = None
+    for attempt in range(attempts):
+        try:
+            s3.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=json.dumps(body).encode(),
+                ContentType="application/json",
+            )
+            print(
+                f"Job chain: wrote terminal failure for [{name}] "
+                f"(s3://{bucket}/{key}): {info}"
+            )
+            return True
+        except Exception as e:
+            last_err = e
+            print(
+                f"  [warn] could not write terminal failure for [{name}] "
+                f"(attempt {attempt + 1}/{attempts}): {type(e).__name__}: {e}"
+            )
+            if attempt + 1 < attempts:
+                time.sleep(min(2 ** attempt, 10))
+    print(
+        f"  [error] terminal failure for [{name}] not published after {attempts} "
+        f"attempts: {type(last_err).__name__}: {last_err}"
+    )
+    return False
 
 
 def _load_state_jobs(s3, bucket, key):
@@ -1074,13 +1111,24 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
                 # The dep is still pending, so the orchestrator has NOT cancelled the
                 # member: publish a terminal failure so it doesn't hang on the
                 # liveness timeout, and fail the chain for its dependents.
-                _write_terminal_failure(
+                published = _write_terminal_failure(
                     s3,
                     member_task,
                     f"Job chain member stalled longer than "
                     f"{Settings.JOB_CHAIN_MAX_STALL_SEC}s waiting on external "
                     f"dependencies {sorted(deps - chain_set)}",
                 )
+                if not published:
+                    # Could not finalize the member — same hazard as a failed
+                    # completion publish: stop and let the controller redeliver the
+                    # chain to a fresh driver rather than strand the tail.
+                    print(
+                        f"ERROR: job chain member [{member_name}] terminal failure "
+                        f"could not be published — stopping the chain and exiting "
+                        f"INFRA_EXIT_CODE so the controller redelivers it"
+                    )
+                    overall_rc = max(overall_rc, INFRA_EXIT_CODE)
+                    break
                 failed_or_skipped.add(member_name)
                 overall_rc = max(overall_rc, 1)
                 continue
