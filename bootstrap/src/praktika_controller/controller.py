@@ -894,11 +894,11 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
             )
 
         if cm_heartbeat is not None:
-            # Cortage: the job runner may write a pointer file (in the clone's
+            # Job chain: the job runner may write a pointer file (in the clone's
             # ci/tmp) naming the current chained member's heartbeat key; the
             # heartbeat follows it. Absent for normal jobs.
             cm_heartbeat.set_pointer_file(
-                os.path.join(clone_dir, "ci", "tmp", "cortage_heartbeat.json")
+                os.path.join(clone_dir, "ci", "tmp", "job_chain_heartbeat.json")
             )
             cm_heartbeat.update(phase="resolving_runtime")
         with profile_step(log, "runtime: resolve venv + install praktika"):
@@ -944,7 +944,7 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
         # releases the message for redelivery (and, after INFRA_FAILURE_MAX_RECEIVES,
         # writes a terminal infra-failure final state). Distinct from an ordinary red
         # build (rc=1), which is a real result the orchestrator consumes. Mirrors the
-        # orchestrator (workflow) path above. For a cortage this re-drives the whole
+        # orchestrator (workflow) path above. For a job chain this re-drives the whole
         # chain: finalized members resume, the unpublished one re-runs/republishes.
         if rc == INFRA_EXIT_CODE:
             raise InfraOrchestrationError(

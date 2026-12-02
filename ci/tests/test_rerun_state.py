@@ -41,12 +41,12 @@ def _job(name, always_run=False):
 def _make_state(s3, statuses, always_run=()):
     """Build a WorkflowState for the linear DAG A -> B -> C with given statuses."""
     state = WorkflowState.__new__(WorkflowState)
-    # A -> B -> C is a plain data DAG, not a cortage: each job is its own 1-element
-    # chain, so apply_rerun's cortage-driver deferral guard is inert here.
+    # A -> B -> C is a plain data DAG, not a job chain: each job is its own 1-element
+    # chain, so apply_rerun's job chain-driver deferral guard is inert here.
     state.workflow = types.SimpleNamespace(
         name="PR",
-        cortage_head_name=lambda name: name,
-        get_cortage_chain=lambda name: [name],
+        job_chain_head_name=lambda name: name,
+        get_job_chain=lambda name: [name],
     )
     state.local_mode = False
     state._s3 = s3
@@ -897,20 +897,20 @@ def test_override_repo_snapshot_replaces_pinned_value():
     assert state._snapshot_sha == "fresh"
 
 
-def test_apply_rerun_defers_cortage_member_while_driver_active():
-    """A re-run must not dispatch a fresh chain driver for a reset cortage member
+def test_apply_rerun_defers_job_chain_member_while_driver_active():
+    """A re-run must not dispatch a fresh chain driver for a reset job chain member
     while the ORIGINAL driver is still walking the chain — an in-flight later member
     (no final.json yet) would be run a second time. The reset is deferred and
     returned as `failed` so sweep_rerun retries once the driver leaves."""
     s3 = _FakeS3()
-    # A -> B -> C are one cortage; A finished (FAILURE), B/C still in flight on the
+    # A -> B -> C are one job chain; A finished (FAILURE), B/C still in flight on the
     # original driver.
     state = _make_state(
         s3,
         {"A": JobStatus.FAILURE, "B": JobStatus.RUNNING, "C": JobStatus.QUEUED},
     )
-    state.workflow.cortage_head_name = lambda name: "A"
-    state.workflow.get_cortage_chain = lambda name: ["A", "B", "C"]
+    state.workflow.job_chain_head_name = lambda name: "A"
+    state.workflow.get_job_chain = lambda name: ["A", "B", "C"]
 
     reset, failed = state.apply_rerun(["A"])
     assert reset == set()
@@ -929,21 +929,21 @@ def test_apply_rerun_defers_cortage_member_while_driver_active():
     assert state.jobs["A"].rerun_count == 1
 
 
-def test_apply_rerun_elects_single_cortage_entry_despite_count_skew():
-    """apply_rerun must elect exactly one chain ENTRY per cortage (the earliest reset
+def test_apply_rerun_elects_single_job_chain_entry_despite_count_skew():
+    """apply_rerun must elect exactly one chain ENTRY per job chain (the earliest reset
     member), independent of each member's historical rerun_count. Regression for the
-    second-driver case: cortage A -> B with counts A=0, B=1 both reset in one batch
+    second-driver case: job chain A -> B with counts A=0, B=1 both reset in one batch
     become A=1, B=2; a count-ordering heuristic (pred.rerun_count < self.rerun_count)
     would wrongly flag B as an entry and let it self-dispatch a second driver even
     though A's driver already covers it."""
     s3 = _FakeS3()
-    # A -> B are one cortage, both terminal; C is unrelated (SUCCESS, not reset).
+    # A -> B are one job chain, both terminal; C is unrelated (SUCCESS, not reset).
     state = _make_state(
         s3,
         {"A": JobStatus.FAILURE, "B": JobStatus.FAILURE, "C": JobStatus.SUCCESS},
     )
-    state.workflow.cortage_head_name = lambda name: "A"
-    state.workflow.get_cortage_chain = lambda name: ["A", "B"]
+    state.workflow.job_chain_head_name = lambda name: "A"
+    state.workflow.get_job_chain = lambda name: ["A", "B"]
     # B carries a higher historical count than A (independent earlier reruns).
     state.jobs["B"].rerun_count = 1
 

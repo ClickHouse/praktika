@@ -126,7 +126,7 @@ HEARTBEAT_TIMEOUT_S = int(getattr(Settings, "HEARTBEAT_TIMEOUT_S", 900) or 900)
 
 # wait() blocks for this long between S3 sweeps. Kept short so the
 # orchestrator reacts quickly to cancel signals and finished jobs (no
-# SQS long-poll any more): each non-cortage DAG handoff costs up to one
+# SQS long-poll any more): each non-job chain DAG handoff costs up to one
 # interval, so this is the handoff-latency knob. Settings-configurable
 # (default 2s) so a project can trade handoff speed against sweep volume
 # without forking.
@@ -525,9 +525,9 @@ class JobState:
         # test selection pins its CIDB cutoff to the re-run; 0 on first attempt.
         # Persisted in the run snapshot so it survives an orchestrator restart.
         self.run_attempt_started_at = 0.0
-        # Cortage re-run ownership, set by apply_rerun for a reset member: True on
+        # Job chain re-run ownership, set by apply_rerun for a reset member: True on
         # the single member it elects as the chain ENTRY (the earliest reset member
-        # of its cortage), False on later reset members that the entry's driver
+        # of its job chain), False on later reset members that the entry's driver
         # covers. kick() reads this instead of inferring entry status from
         # rerun_count ordering (which mis-elects a second entry when members enter a
         # reset batch with different historical counts). Persisted in the snapshot so
@@ -705,17 +705,17 @@ class JobState:
 
         ws = self._workflow_state
 
-        # Cortage dispatch (see docs/cortage-jobs.md). A member is normally
+        # Job chain dispatch (see docs/job-chains.md). A member is normally
         # run by the chain driver — the runner that picked up an EARLIER member — and
         # must NOT get its own SQS task. But if no earlier member was ever dispatched
         # (e.g. the head was cache/filter-SKIPPED), this member is the chain entry and
-        # must be dispatched itself, on the cortage's effective pool, so the runner
+        # must be dispatched itself, on the job chain's effective pool, so the runner
         # drives the rest of the chain from here.
         route_runs_on = self.job.runs_on
         if ws is not None and not ws.local_mode:
-            head = ws.workflow.cortage_head_name(self.name)
-            chain = ws.workflow.get_cortage_chain(head)
-            if len(chain) > 1:  # this job belongs to a cortage
+            head = ws.workflow.job_chain_head_name(self.name)
+            chain = ws.workflow.get_job_chain(head)
+            if len(chain) > 1:  # this job belongs to a job chain
                 idx = chain.index(self.name)
                 earlier = chain[:idx]
                 driver_dispatched = any(
@@ -731,7 +731,7 @@ class JobState:
                 )
                 # A re-run resets a member (and its failed downstream) to PENDING and
                 # deletes its final.json (_reset_job); the original chain driver is
-                # already gone. apply_rerun elects exactly one reset member per cortage
+                # already gone. apply_rerun elects exactly one reset member per job chain
                 # as the chain ENTRY (rerun_is_entry) — the earliest reset member,
                 # whose predecessor was NOT part of this re-run — to be dispatched as a
                 # fresh entry so a runner resumes the chain from it; later reset members
@@ -762,9 +762,9 @@ class JobState:
                     if driver_instance:
                         self.runner_instance_id = driver_instance
                     summary = (
-                        f"RUNNING on runner `{driver_instance}` (cortage)."
+                        f"RUNNING on runner `{driver_instance}` (job chain)."
                         if driver_instance
-                        else "RUNNING: running on the cortage runner."
+                        else "RUNNING: running on the job chain runner."
                     )
                     self._update_check(
                         lambda c, s=summary: c.set_in_progress(
@@ -773,13 +773,13 @@ class JobState:
                     )
                     print(
                         f"[KICK ] {self.name:70s} runs_on={runs_on}  "
-                        f"-> (cortage member, run by chain driver)"
+                        f"-> (job chain member, run by chain driver)"
                     )
                     return
                 # Chain entry: the head, the first member after a cache/filter-skipped
                 # head, or the earliest member of a re-run. Dispatch it on the
                 # effective pool; the runner drives the rest of the chain from here.
-                route_runs_on = ws.workflow.cortage_effective_runs_on(head)
+                route_runs_on = ws.workflow.job_chain_effective_runs_on(head)
 
         target = (
             "local"
@@ -1185,14 +1185,14 @@ class WorkflowState:
             for dep in deps:
                 self._dependents[dep].add(name)
 
-        # Cortage: each member's predecessor in its chain, recorded ONLY as an
+        # Job chain: each member's predecessor in its chain, recorded ONLY as an
         # *ordering-only* edge — get_ready waits for the predecessor to reach a
         # terminal state but does NOT cascade-cancel on its failure, so a later
         # member not blocked by a *data* dep still runs (req #6). If the member
         # ALSO explicitly depends on its predecessor (requires / run_after, incl.
         # via an artifact the predecessor provides), that is a real data dep and is
         # left to normal handling (wait for SUCCESS + cascade), so we do NOT record
-        # it here. See docs/cortage-jobs.md.
+        # it here. See docs/job-chains.md.
         _artifact_provider = {}
         for job in workflow.jobs:
             for _art in getattr(job, "provides", None) or []:
@@ -1211,11 +1211,11 @@ class WorkflowState:
                     names.add(ra)
             return names
 
-        self._cortage_pred = {}
+        self._job_chain_pred = {}
         for job in workflow.jobs:
             pred = getattr(job, "attached_to", "")
             if pred and pred not in _explicit_data_deps(job):
-                self._cortage_pred[job.name] = pred
+                self._job_chain_pred[job.name] = pred
 
     @property
     def can_post_checks(self):
@@ -2213,20 +2213,20 @@ class WorkflowState:
                 ):
                     to_reset.add(dep)
                     frontier.append(dep)
-        # Cortage safety: a re-run must not dispatch a fresh chain driver for a reset
-        # member while the ORIGINAL driver is still walking the same cortage. The
+        # Job chain safety: a re-run must not dispatch a fresh chain driver for a reset
+        # member while the ORIGINAL driver is still walking the same job chain. The
         # driver is active as long as some member is in flight (QUEUED/RUNNING) and is
         # NOT itself being reset. Dispatching now (see kick()'s is_rerun_entry) would
         # let the new driver reach that in-flight member — whose final.json is not
         # present yet — and run it a second time, duplicating side effects and racing
-        # final-state writes. Defer every reset in such a cortage and return it as
+        # final-state writes. Defer every reset in such a job chain and return it as
         # `failed` so sweep_rerun retries once the driver has left the chain (all
         # members terminal). The defer condition is transient, so it resolves itself.
         deferred = set()
-        for head in {self.workflow.cortage_head_name(n) for n in to_reset}:
-            chain = self.workflow.get_cortage_chain(head)
+        for head in {self.workflow.job_chain_head_name(n) for n in to_reset}:
+            chain = self.workflow.get_job_chain(head)
             if len(chain) <= 1:
-                continue  # not a cortage
+                continue  # not a job chain
             driver_active = any(
                 m in self.jobs
                 and m not in to_reset
@@ -2237,7 +2237,7 @@ class WorkflowState:
                 deferred |= {m for m in chain if m in to_reset}
         if deferred:
             print(
-                f"[RERUN] deferring {sorted(deferred)}: original cortage driver still "
+                f"[RERUN] deferring {sorted(deferred)}: original job chain driver still "
                 f"walking the chain — will retry once it leaves (all members terminal)"
             )
             to_reset -= deferred
@@ -2249,20 +2249,20 @@ class WorkflowState:
             name for name in to_reset if self._reset_job(name, attempt_started_at)
         }
         # Elect the chain ENTRY among the members actually reset this batch: exactly
-        # one per cortage, the earliest in chain order. kick() dispatches only that
+        # one per job chain, the earliest in chain order. kick() dispatches only that
         # member as a fresh entry; the rest are driven by it. This replaces inferring
         # entry status from rerun_count ordering (which mis-elects a second entry when
         # members enter the batch with different historical counts). _reset_job
         # already defaulted the flag to False, so non-entry members need no clear.
-        for head in {self.workflow.cortage_head_name(n) for n in reset_ok}:
-            chain = self.workflow.get_cortage_chain(head)
+        for head in {self.workflow.job_chain_head_name(n) for n in reset_ok}:
+            chain = self.workflow.get_job_chain(head)
             if len(chain) <= 1:
-                continue  # not a cortage
+                continue  # not a job chain
             entry = next((m for m in chain if m in reset_ok), None)
             if entry is not None:
                 self.jobs[entry].rerun_is_entry = True
         # Whatever we meant to reset but couldn't — _reset_job returned False (stale
-        # final.json), or we deferred it behind a live cortage driver — must be
+        # final.json), or we deferred it behind a live job chain driver — must be
         # retried, not consumed.
         failed = (to_reset - reset_ok) | deferred
         return reset_ok, failed
@@ -2311,7 +2311,7 @@ class WorkflowState:
         js.rerun_count += 1
         js.run_attempt_started_at = attempt_started_at
         # Default: not the chain entry. apply_rerun elects exactly one entry per
-        # cortage among the members it reset (see below); clearing it here means a
+        # job chain among the members it reset (see below); clearing it here means a
         # member demoted out of entry on a later re-run does not keep a stale True.
         js.rerun_is_entry = False
         # Post a NEW check run for the re-run instead of reusing the old one.
@@ -2972,12 +2972,12 @@ class WorkflowState:
                         js.status = JobStatus.READY
                         ready.append(js)
                 continue
-            # Cortage ordering edge: the chain predecessor gates *order* only (the
+            # Job chain ordering edge: the chain predecessor gates *order* only (the
             # runner reaches this member after it finishes, whatever the outcome),
             # it does NOT cascade. Split it out of the cascade/readiness checks so a
             # failed predecessor can't cancel a member that no *data* dep blocks
             # (req #6); it is still required to be terminal before the member runs.
-            pred_name = getattr(self, "_cortage_pred", {}).get(name)
+            pred_name = getattr(self, "_job_chain_pred", {}).get(name)
             data_deps = [d for d in deps if d.name != pred_name]
             pred_js = self.jobs[pred_name] if pred_name else None
             # A dep that FAILED but is non_blocking
@@ -3002,7 +3002,7 @@ class WorkflowState:
                     )
                     for d in data_deps
                 )
-                # The cortage predecessor only needs to be terminal (any outcome);
+                # The job chain predecessor only needs to be terminal (any outcome);
                 # the runner has moved past it on the shared runner.
                 and (pred_js is None or pred_js.status in _TERMINAL)
             ):

@@ -52,12 +52,12 @@ class _Settings:
     # How long the orchestrator blocks between S3 sweeps in wait(). This is the
     # DAG-handoff reactivity knob: a producer that finalizes mid-interval isn't
     # noticed — and its dependents aren't dispatched — until the next sweep, so
-    # each non-cortage handoff costs up to one full interval (avg ~half). Lower =
+    # each non-job chain handoff costs up to one full interval (avg ~half). Lower =
     # faster handoffs at the cost of proportionally more sweeps. Each sweep is a
     # handful of S3 GET/HEADs plus one GET per in-flight job (completion +
     # heartbeat), i.e. ~2 + 2*N requests; even a wide fan-out stays far under
     # S3's per-prefix request ceiling, so this is cost, not a rate-limit, lever.
-    # (Cortage members run back-to-back on one runner and skip this entirely.)
+    # (Job chain members run back-to-back on one runner and skip this entirely.)
     WAIT_POLL_INTERVAL_S = 2
     # Runner controller heartbeat write interval, in seconds. Each runner
     # writes heartbeat.json for its current job at this cadence.
@@ -99,14 +99,14 @@ class _Settings:
     # before this timeout. The gap above visibility_timeout budgets that
     # redelivery plus a cold ASG launch and boot.
     HEARTBEAT_TIMEOUT_S = 900
-    # Cortage (chained jobs on one runner): the maximum time, in seconds, a
-    # cortage member may stall waiting for an external dependency (a job outside
-    # its cortage) to reach a terminal state before the member — and the rest of
+    # Job chain (chained jobs on one runner): the maximum time, in seconds, a
+    # job chain member may stall waiting for an external dependency (a job outside
+    # its job chain) to reach a terminal state before the member — and the rest of
     # the chain — is failed and the runner released. This is a safety net; a
     # stall is also ended early by the dependency finishing (proceed), the
-    # dependency failing/being cancelled (fail the cortage), or the whole run
-    # being cancelled/finalized. See docs/cortage-jobs.md.
-    CORTAGE_MAX_STALL_SEC: int = 15 * 60
+    # dependency failing/being cancelled (fail the job chain), or the whole run
+    # being cancelled/finalized. See docs/job-chains.md.
+    JOB_CHAIN_MAX_STALL_SEC: int = 15 * 60
 
     ######################################
     #     CI capacity throttle (backpressure)   #
@@ -311,7 +311,7 @@ _USER_DEFINED_SETTINGS = [
     "RUNNER_PICKUP_TIMEOUT_S",
     "HEARTBEAT_STALL_S",
     "HEARTBEAT_TIMEOUT_S",
-    "CORTAGE_MAX_STALL_SEC",
+    "JOB_CHAIN_MAX_STALL_SEC",
     "TOP_CHECK_MIN_PATCH_INTERVAL_S",
     "JOB_CHECKS_MODE",
     "VALIDATE_FILE_PATHS",

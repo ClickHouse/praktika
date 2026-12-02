@@ -76,7 +76,7 @@ _final_job = Job.Config(
 def _native_job_names():
     """Names of the Praktika-injected jobs. These are added during mangle and are
     not present in a workflow's authored `jobs` list, so the validator (which runs
-    on the un-mangled workflow) treats them as valid attach_to()/cortage targets
+    on the un-mangled workflow) treats them as valid attach_to()/job chain targets
     even though it can't see them yet."""
     return {
         Settings.CI_CONFIG_JOB_NAME,

@@ -183,11 +183,11 @@ def test_dispatch_failure_to_undeployed_pool_gives_clear_message(monkeypatch):
         can_post_checks=True,
         workflow=types.SimpleNamespace(
             name="CI",
-            # Non-cortage job: kick() consults these to decide dispatch routing
-            # (a 1-element chain means "not a cortage").
-            cortage_head_name=lambda name: name,
-            get_cortage_chain=lambda name: [name],
-            cortage_effective_runs_on=lambda name: ["arm-2xsmall-bedrock"],
+            # Non-job chain job: kick() consults these to decide dispatch routing
+            # (a 1-element chain means "not a job chain").
+            job_chain_head_name=lambda name: name,
+            get_job_chain=lambda name: [name],
+            job_chain_effective_runs_on=lambda name: ["arm-2xsmall-bedrock"],
         ),
         _gh_token="token",
         _repo="org/repo",

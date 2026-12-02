@@ -365,18 +365,18 @@ class Runner:
             print("NOTE: Repo state is clean before job start")
         env = _Environment.get()
 
-        # Cortage: announce that this job runs as part of a chain pinned to one
+        # Job chain: announce that this job runs as part of a chain pinned to one
         # runner with a shared, un-cleaned ci/tmp. Logged once per member at its
         # start (each member runs as its own `praktika orchestrate job`).
-        # See docs/cortage-jobs.md.
-        cortage_chain = workflow.get_cortage_chain(
-            workflow.cortage_head_name(job.name)
+        # See docs/job-chains.md.
+        job_chain = workflow.get_job_chain(
+            workflow.job_chain_head_name(job.name)
         )
-        if len(cortage_chain) > 1:
-            role = "head" if workflow.is_cortage_head(job.name) else "member"
+        if len(job_chain) > 1:
+            role = "head" if workflow.is_job_chain_head(job.name) else "member"
             print(
-                f"NOTE: job [{job.name}] is a cortage {role} "
-                f"(chain: {' -> '.join(cortage_chain)}); runs on the head's "
+                f"NOTE: job [{job.name}] is a job chain {role} "
+                f"(chain: {' -> '.join(job_chain)}); runs on the head's "
                 f"runner with a shared ci/tmp and no cleanup between members"
             )
 
@@ -430,8 +430,8 @@ class Runner:
             else:
                 prefixes = [env.get_s3_prefix()] * len(required_artifacts)
             missing_artifacts = []
-            # Cortage: an artifact produced by an EARLIER member of this job's
-            # cortage that ACTUALLY RAN on this runner was generated in the shared,
+            # Job chain: an artifact produced by an EARLIER member of this job's
+            # job chain that ACTUALLY RAN on this runner was generated in the shared,
             # un-cleaned ci/tmp (same runner, no clean between members), so it is
             # already on local disk at the path the producing job wrote it. Skip the
             # download entirely — there is NO S3 fallback for such artifacts: it is
@@ -441,25 +441,25 @@ class Runner:
             # A predecessor that did NOT run here — cache/filter-skipped, or ran on a
             # different runner before an infra-resume on a fresh ci/tmp — has its
             # output only in S3 and must still download. The chain driver records the
-            # members it ran in `cortage_ran.json`. See docs/cortage-jobs.md.
-            idx = cortage_chain.index(job.name) if job.name in cortage_chain else 0
-            cortage_predecessors = set(cortage_chain[:idx])
-            cortage_ran = set()
-            if cortage_predecessors:
-                ran_path = Path(Settings.TEMP_DIR) / "cortage_ran.json"
+            # members it ran in `job_chain_ran.json`. See docs/job-chains.md.
+            idx = job_chain.index(job.name) if job.name in job_chain else 0
+            job_chain_predecessors = set(job_chain[:idx])
+            job_chain_ran = set()
+            if job_chain_predecessors:
+                ran_path = Path(Settings.TEMP_DIR) / "job_chain_ran.json"
                 if ran_path.is_file():
                     try:
                         with open(ran_path, "r", encoding="utf-8") as f:
-                            cortage_ran = set(json.load(f) or [])
+                            job_chain_ran = set(json.load(f) or [])
                     except Exception:
-                        cortage_ran = set()
+                        job_chain_ran = set()
             for artifact, prefix in zip(required_artifacts, prefixes):
                 if (
-                    artifact._provided_by in cortage_predecessors
-                    and artifact._provided_by in cortage_ran
+                    artifact._provided_by in job_chain_predecessors
+                    and artifact._provided_by in job_chain_ran
                 ):
                     print(
-                        f"NOTE: artifact [{artifact.name}] is provided by cortage "
+                        f"NOTE: artifact [{artifact.name}] is provided by job chain "
                         f"member [{artifact._provided_by}] which ran on this runner — "
                         f"already materialized in the workspace; skipping download "
                         f"(the job script reads it from its workspace location)"

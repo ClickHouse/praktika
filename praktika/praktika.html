@@ -1754,10 +1754,10 @@
         // depend on the hovered row. Highlighted in different colors in drawTimeline.
         let hoveredRequires = new Set();
         let hoveredRequiredBy = new Set();
-        // Members of the cortage (jobs colocated on one runner, run back-to-back)
+        // Members of the job chain (jobs colocated on one runner, run back-to-back)
         // the hovered row belongs to. Empty when the hovered job isn't in a
-        // cortage. ext.cortages is a list of ordered [head, ..., tail] chains.
-        let hoveredCortage = new Set();
+        // job chain. ext.job_chains is a list of ordered [head, ..., tail] chains.
+        let hoveredJobChain = new Set();
 
         // Logical (CSS-px) canvas size. The backing store is scaled by the
         // device pixel ratio so text and thin lines stay crisp on HiDPI
@@ -1809,33 +1809,33 @@
             // flanking the vertical time-cursor (see the hoverX block below) so
             // they read against the guide line the pointer already carries.
 
-            // Mark every member of the hovered row's cortage with a thin,
+            // Mark every member of the hovered row's job chain with a thin,
             // high-contrast tick in the offset slot, and join the members with a
             // connector so the chain reads as one group even when the rows
             // aren't adjacent. Contrast (black/white) instead of a tinted bar
             // keeps the marks legible over any task colour.
-            const cortageX = 2;              // offset slot for the cortage tick
-            const cortageW = 2;              // tick thickness
-            if (hoveredCortage.size > 0) {
+            const jobChainX = 2;              // offset slot for the job chain tick
+            const jobChainW = 2;              // tick thickness
+            if (hoveredJobChain.size > 0) {
                 const isDark = document.body.classList.contains('night-theme');
-                const cortageColor = isDark ? 'rgba(255, 255, 255, 0.95)'
+                const jobChainColor = isDark ? 'rgba(255, 255, 255, 0.95)'
                                             : 'rgba(0, 0, 0, 0.9)';
                 const memberYs = [];
                 results.forEach((task, index) => {
-                    if (!hoveredCortage.has(task.name)) return;
+                    if (!hoveredJobChain.has(task.name)) return;
                     const ry = index * (lineWidth + padding) - padding;
                     const rh = lineWidth + 2 * padding;
-                    ctx.fillStyle = cortageColor;
-                    ctx.fillRect(cortageX, ry, cortageW, rh);
+                    ctx.fillStyle = jobChainColor;
+                    ctx.fillRect(jobChainX, ry, jobChainW, rh);
                     memberYs.push(ry + rh / 2);
                 });
                 if (memberYs.length > 1) {
                     memberYs.sort((a, b) => a - b);
-                    ctx.strokeStyle = cortageColor;
+                    ctx.strokeStyle = jobChainColor;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(cortageX + cortageW / 2, memberYs[0]);
-                    ctx.lineTo(cortageX + cortageW / 2, memberYs[memberYs.length - 1]);
+                    ctx.moveTo(jobChainX + jobChainW / 2, memberYs[0]);
+                    ctx.lineTo(jobChainX + jobChainW / 2, memberYs[memberYs.length - 1]);
                     ctx.stroke();
                 }
             }
@@ -1991,11 +1991,11 @@
             const requiresMap = runtimeCache.json0?.ext?.job_requires || {};
             const requires = hoveredTask ? requiresMap[hoveredTask.name] : null;
 
-            // The cortage chain (ordered [head, ..., tail]) the hovered job is a
+            // The job chain (ordered [head, ..., tail]) the hovered job is a
             // member of, if any — used for the highlight and the tooltip below.
-            const cortages = runtimeCache.json0?.ext?.cortages || [];
+            const jobChains = runtimeCache.json0?.ext?.job_chains || [];
             const hoveredChain = hoveredTask
-                ? (cortages.find(c => Array.isArray(c) && c.includes(hoveredTask.name)) || null)
+                ? (jobChains.find(c => Array.isArray(c) && c.includes(hoveredTask.name)) || null)
                 : null;
 
             if (newHoveredIndex !== hoveredIndex) {
@@ -2011,7 +2011,7 @@
                         }
                     }
                 }
-                hoveredCortage = new Set(hoveredChain || []);
+                hoveredJobChain = new Set(hoveredChain || []);
                 drawTimeline();
                 // Native tooltip shown right on the hovered line: always the job
                 // name, plus the jobs it needs to finish first and the jobs that
@@ -2028,7 +2028,7 @@
                     if (hoveredChain && hoveredChain.length > 1) {
                         // Show the chain in execution order, marking the hovered
                         // member so it's clear where it sits on the shared runner.
-                        tip += "\ncortage (runs on one runner):\n" + hoveredChain
+                        tip += "\njob chain (runs on one runner):\n" + hoveredChain
                             .map(r => (r === hoveredTask.name ? "> " : "  ") + r)
                             .join("\n");
                     }
@@ -2057,7 +2057,7 @@
             hoverX = -1;
             hoveredRequires = new Set();
             hoveredRequiredBy = new Set();
-            hoveredCortage = new Set();
+            hoveredJobChain = new Set();
             drawTimeline();
             if (statusWidget?.update && originalTask) {
                 statusWidget.update(

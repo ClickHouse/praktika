@@ -235,14 +235,14 @@ class Workflow:
         def _jobs_by_name(self):
             return {job.name: job for job in self.jobs}
 
-        def is_cortage_member(self, job_name) -> bool:
-            """True if this job is attached to a predecessor (a non-head cortage
+        def is_job_chain_member(self, job_name) -> bool:
+            """True if this job is attached to a predecessor (a non-head job chain
             member that the orchestrator must not dispatch on its own — its head's
-            runner runs it). See docs/cortage-jobs.md."""
+            runner runs it). See docs/job-chains.md."""
             jobs = self.find_jobs(job_name)
             return bool(jobs and getattr(jobs[0], "attached_to", ""))
 
-        def cortage_head_name(self, job_name) -> str:
+        def job_chain_head_name(self, job_name) -> str:
             """Follow attach_to links up to the head of the chain. Returns
             `job_name` itself when it is not attached to anything (a head or a
             standalone job)."""
@@ -256,15 +256,15 @@ class Workflow:
                 cur = jobs_by_name[cur].attached_to
             return cur
 
-        def is_cortage_head(self, job_name) -> bool:
-            """True if this job is the head of a cortage (not attached to anything
+        def is_job_chain_head(self, job_name) -> bool:
+            """True if this job is the head of a job chain (not attached to anything
             itself, and at least one job attaches to it). The head is dispatched;
-            its runner runs the whole chain. See docs/cortage-jobs.md."""
-            if self.is_cortage_member(job_name):
+            its runner runs the whole chain. See docs/job-chains.md."""
+            if self.is_job_chain_member(job_name):
                 return False
-            return len(self.get_cortage_chain(job_name)) > 1
+            return len(self.get_job_chain(job_name)) > 1
 
-        def get_cortage_chain(self, head_name) -> List[str]:
+        def get_job_chain(self, head_name) -> List[str]:
             """Ordered job names [head, m2, ..., mN] for the chain starting at
             `head_name`; just [head_name] if nothing attaches to it."""
             successor = {
@@ -283,10 +283,10 @@ class Workflow:
                 chain.append(cur)
             return chain
 
-        def get_cortage_chains(self) -> List[List[str]]:
-            """All cortage chains as ordered job-name lists [head, ..., tail].
+        def get_job_chains(self) -> List[List[str]]:
+            """All job chains as ordered job-name lists [head, ..., tail].
             Only chains with at least one attachment are returned (a standalone
-            job is not a cortage)."""
+            job is not a job chain)."""
             jobs_by_name = self._jobs_by_name()
             successor = {
                 job.attached_to: job.name
@@ -298,15 +298,15 @@ class Workflow:
                 head_job = jobs_by_name.get(head)
                 if head_job is None or getattr(head_job, "attached_to", ""):
                     continue  # not a head (middle of a chain, or unknown)
-                chains.append(self.get_cortage_chain(head))
+                chains.append(self.get_job_chain(head))
             return chains
 
-        def cortage_effective_runs_on(self, head_name) -> List[str]:
-            """The runs_on the whole cortage runs on: the last member (in chain
+        def job_chain_effective_runs_on(self, head_name) -> List[str]:
+            """The runs_on the whole job chain runs on: the last member (in chain
             order) with promote_runs_on=True, else the head's runs_on."""
             jobs_by_name = self._jobs_by_name()
             effective = jobs_by_name[str(head_name)].runs_on
-            for nm in self.get_cortage_chain(head_name):
+            for nm in self.get_job_chain(head_name):
                 if getattr(jobs_by_name[nm], "promote_runs_on", False):
                     effective = jobs_by_name[nm].runs_on
             return effective

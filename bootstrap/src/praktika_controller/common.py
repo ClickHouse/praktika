@@ -741,13 +741,13 @@ class Heartbeat:
         self._thread = None
         self._log = log or logging.getLogger(__name__)
         self._lock = threading.Lock()
-        # Cortage: the job runner writes this pointer file naming the current
+        # Job chain: the job runner writes this pointer file naming the current
         # member's heartbeat key (+ phase) so the heartbeat follows it, giving
         # per-member heartbeats from the one controller writer. Absent for normal
         # jobs → the task's own key is used.
         self._pointer_file = pointer_file
         # Beat immediately when the pointer flips to a new member's key, so a
-        # short cortage member (run back-to-back on the shared runner, possibly
+        # short job chain member (run back-to-back on the shared runner, possibly
         # finishing within one _interval) still gets a heartbeat under its own key
         # and the orchestrator can flip it QUEUED -> RUNNING. Poll the pointer on a
         # short tick while keeping the steady write cadence at _interval.
@@ -759,7 +759,7 @@ class Heartbeat:
         self._pointer_file = path
 
     def _resolve_target(self):
-        """Return (key, extra_fields): the cortage pointer's member key + phase
+        """Return (key, extra_fields): the job chain pointer's member key + phase
         when the pointer file is present and valid, else the task's own key."""
         key = self._key
         extra = {}
@@ -818,7 +818,7 @@ class Heartbeat:
             self._log.warning("heartbeat put failed: %s: %s", type(e).__name__, e)
 
     def _run(self):
-        # Short poll so a pointer flip (new cortage member) is beaten promptly;
+        # Short poll so a pointer flip (new job chain member) is beaten promptly;
         # otherwise beat at the steady _interval cadence.
         while not self._stop.wait(self._poll):
             key, _ = self._resolve_target()

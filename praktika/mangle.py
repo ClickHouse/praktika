@@ -278,17 +278,17 @@ def _native_job_runs_on(workflow):
     return copy.deepcopy(workflow.native_job_runs_on or Settings.CI_CONFIG_RUNS_ON)
 
 
-def _cortage_structural_errors(workflow_name, jobs, extra_valid_names=frozenset()):
-    """Return the fatal cortage structural errors for `jobs` (attach-target
+def _job_chain_structural_errors(workflow_name, jobs, extra_valid_names=frozenset()):
+    """Return the fatal job chain structural errors for `jobs` (attach-target
     existence, self-attach, fork, attach-cycle, dependency deadlock) as a list of
     message strings — empty when the chains are well-formed.
 
     `extra_valid_names` are attach targets considered valid even though they aren't
     in `jobs`: used by the validator pre-mangle, where Praktika-native jobs
     (Config/Docker) are injected only later. mangle calls this post-mangle with no
-    extras, on the fully materialized graph (native jobs + applied cortage_links
+    extras, on the fully materialized graph (native jobs + applied job_chain_links
     present) — the authoritative pass that catches forks/cycles the pre-mangle run
-    can't see. See docs/cortage-jobs.md.
+    can't see. See docs/job-chains.md.
     """
     from collections import Counter
 
@@ -312,7 +312,7 @@ def _cortage_structural_errors(workflow_name, jobs, extra_valid_names=frozenset(
         if count > 1:
             forks = [j.name for j in attached if j.attached_to == pred]
             errors.append(
-                f"Jobs {forks} all attach to [{pred}]; a cortage is a linked list, so "
+                f"Jobs {forks} all attach to [{pred}]; a job chain is a linked list, so "
                 f"at most one job may attach to a given predecessor."
             )
 
@@ -332,7 +332,7 @@ def _cortage_structural_errors(workflow_name, jobs, extra_valid_names=frozenset(
     # Deadlock: build the "A before B" graph from requires (job names + artifact
     # producers), run_after, and the chain's execution-order edges (predecessor
     # before member); a cycle means a member waits on a job that can only run after
-    # it on the same runner. Cross-deps on jobs outside the cortage are fine; only
+    # it on the same runner. Cross-deps on jobs outside the job chain are fine; only
     # ones that close a cycle with the chain order are not.
     provider_of = {}
     for j in jobs:
@@ -379,8 +379,8 @@ def _cortage_structural_errors(workflow_name, jobs, extra_valid_names=frozenset(
             cycle = _find_cycle(name)
             if cycle:
                 errors.append(
-                    f"Dependency cycle through a cortage (deadlock): "
-                    f"{' -> '.join(cycle)}. A cortage member would wait on a job that "
+                    f"Dependency cycle through a job chain (deadlock): "
+                    f"{' -> '.join(cycle)}. A job chain member would wait on a job that "
                     f"can only run after it on the same runner."
                 )
                 break
@@ -480,16 +480,16 @@ def _update_workflow_with_native_jobs(workflow):
             aux_job.run_after.append(job.name)
         workflow.jobs.append(aux_job)
 
-    # Apply deferred cortage links now that all native jobs exist in the mangled
+    # Apply deferred job chain links now that all native jobs exist in the mangled
     # workflow. A member's attach_to(...) may configure a multi-level predecessor
     # chain from one place — including Praktika-native jobs (Config/Docker) injected
     # above that can't call attach_to() themselves. Those extra (job, attach_to,
-    # promote) links are carried on Job.Config.cortage_links and wired here. The
+    # promote) links are carried on Job.Config.job_chain_links and wired here. The
     # validator's deadlock/fork checks run on the un-mangled workflow and don't see
     # native jobs, so the structural checks for these links live here.
     jobs_by_name = {job.name: job for job in workflow.jobs}
     for src in workflow.jobs:
-        for link in getattr(src, "cortage_links", None) or []:
+        for link in getattr(src, "job_chain_links", None) or []:
             link_job, link_attach_to, link_promote = link
             if link_job not in jobs_by_name:
                 Utils.raise_with_error(
@@ -511,7 +511,7 @@ def _update_workflow_with_native_jobs(workflow):
             # members both claiming the same native job with a different predecessor).
             if target.attached_to and target.attached_to != link_attach_to:
                 Utils.raise_with_error(
-                    f"Workflow [{workflow.name}]: conflicting cortage links for "
+                    f"Workflow [{workflow.name}]: conflicting job chain links for "
                     f"[{link_job}] — attached to both [{target.attached_to}] and "
                     f"[{link_attach_to}]."
                 )
@@ -522,16 +522,16 @@ def _update_workflow_with_native_jobs(workflow):
     # Finish Workflow is the orchestrator-owned summarizer: it reads the workflow
     # summary the orchestrator writes to S3 only once every job's row is finalized,
     # so it must run strictly after the orchestrator has observed every job
-    # complete. Colocating it as a cortage member runs it on the chain driver right
+    # complete. Colocating it as a job chain member runs it on the chain driver right
     # after its predecessor — before the orchestrator's completion sweep has
     # recorded that predecessor — so Finish sees that job as not-finalized and
-    # wrongly stamps it. Reject Finish anywhere in a cortage (as a member, or as a
+    # wrongly stamps it. Reject Finish anywhere in a job chain (as a member, or as a
     # predecessor something attaches to). Config and Docker builds colocate fine.
     finish_name = Settings.FINISH_WORKFLOW_JOB_NAME
     for job in workflow.jobs:
         if job.name == finish_name and getattr(job, "attached_to", ""):
             Utils.raise_with_error(
-                f"Workflow [{workflow.name}]: [{finish_name}] cannot be a cortage "
+                f"Workflow [{workflow.name}]: [{finish_name}] cannot be a job chain "
                 f"member (attached to [{job.attached_to}]). Finish summarizes the "
                 f"whole run from the orchestrator-written state and must run after "
                 f"every job is finalized; colocating it on a runner races that."
@@ -543,14 +543,14 @@ def _update_workflow_with_native_jobs(workflow):
                 f"Finish is the final orchestrator-owned summarizer."
             )
 
-    # Full structural cortage validation on the MANGLED graph. validate_cortages()
+    # Full structural job chain validation on the MANGLED graph. validate_job_chains()
     # runs on the un-mangled workflow, so it can't see native jobs or applied
-    # cortage_links; this re-runs the complete existence / fork / attach-cycle /
+    # job_chain_links; this re-runs the complete existence / fork / attach-cycle /
     # dependency-deadlock checks once the chain is fully materialized. The existence
     # check matters because the validator accepts any _native_job_names() member,
     # but a native job is only injected when its enabling conditions hold (e.g. a
     # Docker build needs workflow.dockers); attaching to one that was never injected
-    # would otherwise crash later (cortage_effective_runs_on KeyError). A dedicated
+    # would otherwise crash later (job_chain_effective_runs_on KeyError). A dedicated
     # pre-check gives that case a clearer message than the generic "unknown job".
     for job in workflow.jobs:
         if getattr(job, "attached_to", "") and job.attached_to not in jobs_by_name:
@@ -560,10 +560,10 @@ def _update_workflow_with_native_jobs(workflow):
                 f"job (Config/Docker/Finish) is only a valid target when it is "
                 f"actually injected here (e.g. a Docker build needs workflow.dockers)."
             )
-    cortage_errors = _cortage_structural_errors(workflow.name, workflow.jobs)
-    if cortage_errors:
+    job_chain_errors = _job_chain_structural_errors(workflow.name, workflow.jobs)
+    if job_chain_errors:
         Utils.raise_with_error(
-            f"Workflow [{workflow.name}] cortage: " + cortage_errors[0]
+            f"Workflow [{workflow.name}] job chain: " + job_chain_errors[0]
         )
 
     if workflow.runs_on_label_prefix:

@@ -338,8 +338,8 @@ def run_job(task, gh_token=None, local=False, timestamp=False):
     """Resolve the praktika Workflow + Job from ``task`` and invoke
     ``Runner.run``. Returns the job exit code (0 = success).
 
-    If the resolved job is the head of a cortage (chained jobs on one runner,
-    see docs/cortage-jobs.md), this drives the whole chain in-process:
+    If the resolved job is the head of a job chain (chained jobs on one runner,
+    see docs/job-chains.md), this drives the whole chain in-process:
     run the head, then each attached member in order (resume-skipping already
     finalized members, block-skipping members whose data deps failed, stalling on
     external deps), reusing the same checkout/ci_tmp with no clean in between.
@@ -390,13 +390,13 @@ def run_job(task, gh_token=None, local=False, timestamp=False):
         return 1
     workflow = workflows[0]
 
-    # Cortage (CI mode only): drive the chain from the dispatched job through the
+    # Job chain (CI mode only): drive the chain from the dispatched job through the
     # tail in this one invocation. The dispatched job is the head on the normal
     # path, or a later member when the head was cache/filter-skipped and that member
     # became the chain entry. In local mode the orchestrator dispatches each job as
     # its own subprocess, so there is no chain to walk here.
-    if not local and len(workflow.get_cortage_chain(workflow.cortage_head_name(job_name))) > 1:
-        return _run_cortage_chain(
+    if not local and len(workflow.get_job_chain(workflow.job_chain_head_name(job_name))) > 1:
+        return _run_job_chain(
             task, workflow, job_name, gh_token=gh_token, timestamp=timestamp
         )
 
@@ -419,10 +419,10 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
     Returns ``(rc, final_published)``: the job exit code (0 = success) and whether
     the terminal ``final.json`` was durably written. ``final_published`` is True when
     there is nothing to publish (local run / no final key). A False means the
-    orchestrator will not see this job finalize — the cortage driver uses it to stop
+    orchestrator will not see this job finalize — the job chain driver uses it to stop
     advancing the chain so later members don't run behind a stranded member."""
     # Rebuild environment.json for THIS job (JOB_NAME etc.) — cheap and idempotent;
-    # necessary per-member when driving a cortage chain.
+    # necessary per-member when driving a job chain.
     _build_ci_environment(task, job_name=job.name, local_run=local)
     if local:
         os.environ["PRAKTIKA_LOCAL_RUN"] = "1"
@@ -613,12 +613,12 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
 
 
 # --------------------------------------------------------------------------
-# Cortage chain driver (see docs/cortage-jobs.md)
+# Job chain driver (see docs/job-chains.md)
 # --------------------------------------------------------------------------
 
 # Filename (in the shared ci/tmp) of the heartbeat pointer the controller's
 # Heartbeat follows. Must match controller.py's set_pointer_file path.
-_HB_POINTER_NAME = "cortage_heartbeat.json"
+_HB_POINTER_NAME = "job_chain_heartbeat.json"
 _DEP_SUCCESS_STATUSES = {"success", "skipped"}
 _DEP_FAIL_STATUSES = {"failure", "cancelled", "error", "dropped"}
 
@@ -665,7 +665,7 @@ def _load_final(s3, bucket, key):
             if attempt + 1 < attempts:
                 time.sleep(min(2 ** attempt, 10))
     raise RuntimeError(
-        f"could not read cortage member final state s3://{bucket}/{key} after "
+        f"could not read job chain member final state s3://{bucket}/{key} after "
         f"{attempts} attempts; aborting the chain instead of risking a re-run of an "
         f"already-finalized member: {type(last_err).__name__}: {last_err}"
     )
@@ -729,7 +729,7 @@ def _write_terminal_failure(s3, member_task, info):
             Body=json.dumps(body).encode(),
             ContentType="application/json",
         )
-        print(f"Cortage: wrote terminal failure for [{name}] (s3://{bucket}/{key}): {info}")
+        print(f"Job chain: wrote terminal failure for [{name}] (s3://{bucket}/{key}): {info}")
     except Exception as e:
         print(
             f"  [warn] could not write terminal failure for [{name}]: "
@@ -749,7 +749,7 @@ def _load_state_jobs(s3, bucket, key):
 def _config_skipped_names(carried_env):
     """Job names Config Workflow marked cache-hit/filtered, read from the carried
     WORKFLOW_CONFIG. Authoritative the instant Config Workflow finishes (it is often
-    the cortage entry), without waiting for the orchestrator to apply it to
+    the job chain entry), without waiting for the orchestrator to apply it to
     state.json. See apply_workflow_config in orchestrator/state.py."""
     names = set()
     wc = carried_env.get("WORKFLOW_CONFIG") if isinstance(carried_env, dict) else None
@@ -807,34 +807,34 @@ def _clear_hb_pointer():
         print(f"  [warn] could not clear heartbeat pointer: {type(e).__name__}: {e}")
 
 
-# Filename (in the shared ci/tmp) listing cortage members that ACTUALLY ran on
+# Filename (in the shared ci/tmp) listing job chain members that ACTUALLY ran on
 # this runner. A later member's _pre_run (runner.py) reads it to tell a required
 # artifact already materialized locally by an earlier member (skip download) from
 # one that must still come from S3 because its producer was cache/filter-skipped
-# or ran on a different runner before an infra-resume. See docs/cortage-jobs.md.
-_CORTAGE_RAN_NAME = "cortage_ran.json"
+# or ran on a different runner before an infra-resume. See docs/job-chains.md.
+_JOB_CHAIN_RAN_NAME = "job_chain_ran.json"
 
 
-def _clear_cortage_ran():
+def _clear_job_chain_ran():
     """Drop any stale ran-marker at chain start so this invocation rebuilds it from
     scratch (a predecessor's local files are only trusted when THIS run recorded it
     as having run — never a leftover from an earlier run on the same disk)."""
     from ..settings import Settings
 
     try:
-        (Path(Settings.TEMP_DIR) / _CORTAGE_RAN_NAME).unlink()
+        (Path(Settings.TEMP_DIR) / _JOB_CHAIN_RAN_NAME).unlink()
     except FileNotFoundError:
         pass
     except Exception as e:
-        print(f"  [warn] could not clear cortage-ran marker: {type(e).__name__}: {e}")
+        print(f"  [warn] could not clear job chain-ran marker: {type(e).__name__}: {e}")
 
 
-def _record_cortage_ran(member_name):
+def _record_job_chain_ran(member_name):
     """Append ``member_name`` to the ran-marker so the NEXT member's _pre_run knows
     this member's artifacts are on local disk and skips their S3 download."""
     from ..settings import Settings
 
-    path = Path(Settings.TEMP_DIR) / _CORTAGE_RAN_NAME
+    path = Path(Settings.TEMP_DIR) / _JOB_CHAIN_RAN_NAME
     try:
         names = []
         if path.is_file():
@@ -846,19 +846,19 @@ def _record_cortage_ran(member_name):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(names, f)
     except Exception as e:
-        print(f"  [warn] could not record cortage-ran member: {type(e).__name__}: {e}")
+        print(f"  [warn] could not record job chain-ran member: {type(e).__name__}: {e}")
 
 
 def _wait_external_deps(
     s3, bucket, state_key, external_deps, member_name, hb_key, always_run=False
 ):
-    """Block until every external (non-cortage) dep of a member reaches a terminal
+    """Block until every external (non-job chain) dep of a member reaches a terminal
     state, polling runs/<run_id>/state.json. Returns one of:
       "ok"         — all deps success/skipped (a FAILURE marked non_blocking counts
                      as success-equivalent, matching WorkflowState.get_ready);
       "dep_failed" — a dep ended in a blocking failure/cancelled: the orchestrator
                      cancels this member via cascade, so the caller just skips it;
-      "timeout"    — the stall exceeded Settings.CORTAGE_MAX_STALL_SEC with deps
+      "timeout"    — the stall exceeded Settings.JOB_CHAIN_MAX_STALL_SEC with deps
                      still pending: the orchestrator has NOT cancelled it, so the
                      caller must publish a terminal failure for it.
     No-op → "ok" when there are no external deps. While stalled it keeps the
@@ -875,7 +875,7 @@ def _wait_external_deps(
         return "ok"
     from ..settings import Settings
 
-    deadline = time.time() + max(1, int(Settings.CORTAGE_MAX_STALL_SEC))
+    deadline = time.time() + max(1, int(Settings.JOB_CHAIN_MAX_STALL_SEC))
     # Same handoff-reactivity knob the orchestrator's wait() uses: when an
     # external dep finalizes mid-interval the member resumes within one poll.
     # Each poll is a single GET of the run's state.json, so a shorter interval
@@ -900,8 +900,8 @@ def _wait_external_deps(
                     # the rest.
                     continue
                 print(
-                    f"Cortage: member [{member_name}] external dep [{dep}] is "
-                    f"[{status}] — the cortage cannot proceed"
+                    f"Job chain: member [{member_name}] external dep [{dep}] is "
+                    f"[{status}] — the job chain cannot proceed"
                 )
                 return "dep_failed"
             pending.append(dep)
@@ -909,13 +909,13 @@ def _wait_external_deps(
             return "ok"
         if not always_run and time.time() >= deadline:
             print(
-                f"Cortage: member [{member_name}] stall timed out after "
-                f"{Settings.CORTAGE_MAX_STALL_SEC}s waiting on {pending}"
+                f"Job chain: member [{member_name}] stall timed out after "
+                f"{Settings.JOB_CHAIN_MAX_STALL_SEC}s waiting on {pending}"
             )
             return "timeout"
-        waited = int(time.time() - (deadline - Settings.CORTAGE_MAX_STALL_SEC))
+        waited = int(time.time() - (deadline - Settings.JOB_CHAIN_MAX_STALL_SEC))
         print(
-            f"Cortage: member [{member_name}] stalling on {pending} "
+            f"Job chain: member [{member_name}] stalling on {pending} "
             f"({waited}s elapsed)"
         )
         _write_hb_pointer(
@@ -942,20 +942,20 @@ def _member_task(task, member_name, run_id, bucket, carried_env):
     return member_task
 
 
-def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=False):
-    """Run a cortage from the dispatched entry job (``start_name``) through the tail
+def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
+    """Run a job chain from the dispatched entry job (``start_name``) through the tail
     on this one runner, reusing the shared checkout/ci_tmp with no clean in between.
     ``start_name`` is the head on the normal path, or a later member when the head
     was cache/filter-skipped and that member became the chain entry. Returns the max
     exit code across the members that actually ran."""
     from ..settings import Settings
 
-    full_chain = workflow.get_cortage_chain(workflow.cortage_head_name(start_name))
+    full_chain = workflow.get_job_chain(workflow.job_chain_head_name(start_name))
     chain_set = set(full_chain)
     start_idx = full_chain.index(start_name) if start_name in full_chain else 0
     members = full_chain[start_idx:]
     print(
-        f"Cortage entry [{start_name}] driving members {' -> '.join(members)} "
+        f"Job chain entry [{start_name}] driving members {' -> '.join(members)} "
         f"(full chain: {' -> '.join(full_chain)})"
     )
 
@@ -974,14 +974,14 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
     overall_rc = 0
     carried_env = task.get("environment")
     # Rebuild the ran-marker from scratch: only members this invocation actually
-    # runs are trusted as having their outputs on local disk (see _record_cortage_ran).
-    _clear_cortage_ran()
+    # runs are trusted as having their outputs on local disk (see _record_job_chain_ran).
+    _clear_job_chain_ran()
 
     for member_name in members:
         is_entry = member_name == start_name
         member = _resolve_job(workflow, member_name)
         if member is None:
-            print(f"ERROR: cortage member [{member_name}] not found — aborting chain")
+            print(f"ERROR: job chain member [{member_name}] not found — aborting chain")
             overall_rc = 1
             break
         member_task = (
@@ -1006,12 +1006,12 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
             if _payload_is_blocking_failure(done):
                 failed_or_skipped.add(member_name)
                 print(
-                    f"Cortage: member [{member_name}] already finalized as a "
+                    f"Job chain: member [{member_name}] already finalized as a "
                     f"blocking failure — not re-running; its dependents will be skipped"
                 )
             else:
                 print(
-                    f"Cortage: member [{member_name}] already finalized "
+                    f"Job chain: member [{member_name}] already finalized "
                     f"(rc={int(done.get('rc', 1))}) — skipping"
                 )
             continue
@@ -1020,7 +1020,7 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
         # outputs (for a cache hit) live in S3, so downstream members fetch them via
         # the normal artifact path. Two authoritative sources, checked per member:
         #   - the freshly carried WORKFLOW_CONFIG (available the instant Config
-        #     Workflow — possibly the cortage entry — finishes, with no orchestrator
+        #     Workflow — possibly the job chain entry — finishes, with no orchestrator
         #     lag); and
         #   - state.json reloaded each iteration (skips the orchestrator has applied).
         state_jobs = _load_state_jobs(s3, bucket, state_key)
@@ -1031,11 +1031,11 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
             == "skipped"
         ):
             print(
-                f"Cortage: member [{member_name}] is SKIPPED (cache/filter) — not running"
+                f"Job chain: member [{member_name}] is SKIPPED (cache/filter) — not running"
             )
             continue
 
-        # An always_run member (e.g. Finish Workflow chained as the cortage tail)
+        # An always_run member (e.g. Finish Workflow chained as the job chain tail)
         # runs regardless of how the DAG ends — it is never blocked by a failed
         # dep and never skipped, mirroring the orchestrator never cancelling it.
         always_run = getattr(member, "always_run", False)
@@ -1047,14 +1047,14 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
         blocked_by = (deps & chain_set) & failed_or_skipped
         if blocked_by and not always_run:
             print(
-                f"Cortage: member [{member_name}] blocked by failed member(s) "
+                f"Job chain: member [{member_name}] blocked by failed member(s) "
                 f"{sorted(blocked_by)} — skipping (orchestrator cancels it)"
             )
             failed_or_skipped.add(member_name)
             continue
 
         if not is_entry:
-            # External (non-cortage) deps weren't a dispatch gate — stall until they
+            # External (non-job chain) deps weren't a dispatch gate — stall until they
             # resolve.
             _write_hb_pointer(member_task["heartbeat_s3_key"], phase="queued")
             verdict = _wait_external_deps(
@@ -1077,8 +1077,8 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
                 _write_terminal_failure(
                     s3,
                     member_task,
-                    f"Cortage member stalled longer than "
-                    f"{Settings.CORTAGE_MAX_STALL_SEC}s waiting on external "
+                    f"Job chain member stalled longer than "
+                    f"{Settings.JOB_CHAIN_MAX_STALL_SEC}s waiting on external "
                     f"dependencies {sorted(deps - chain_set)}",
                 )
                 failed_or_skipped.add(member_name)
@@ -1106,7 +1106,7 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
         overall_rc = max(overall_rc, rc)
         # This member ran here, so its artifacts are on this runner's disk — let
         # later members skip the S3 download for them (runner.py _pre_run).
-        _record_cortage_ran(member_name)
+        _record_job_chain_ran(member_name)
         # A member whose final.json never landed is NOT finalized to the
         # orchestrator. Stop the chain (do not run later members behind an
         # unfinalized member and race its finalization) AND exit INFRA_EXIT_CODE so
@@ -1118,7 +1118,7 @@ def _run_cortage_chain(task, workflow, start_name, gh_token=None, timestamp=Fals
         # the max(), matching the orchestrator's 0 < 1 < INFRA_EXIT_CODE severity.
         if not final_published:
             print(
-                f"ERROR: cortage member [{member_name}] final state could not be "
+                f"ERROR: job chain member [{member_name}] final state could not be "
                 f"published — stopping the chain and exiting INFRA_EXIT_CODE so the "
                 f"controller redelivers the chain to a fresh driver"
             )
