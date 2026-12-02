@@ -533,6 +533,13 @@ class JobState:
         # reset batch with different historical counts). Persisted in the snapshot so
         # a mid-rerun orchestrator restart does not lose who drives the chain.
         self.rerun_is_entry = False
+        # Job chain: set when this member finalized via an infra GIVE-UP (the
+        # controller wrote its terminal state and acked the sole SQS message, so no
+        # driver remains). kick() treats the next uncovered member as a fresh chain
+        # entry when its nearest non-skipped predecessor is driver_lost, so a new
+        # driver walks the orphaned tail instead of it stalling until the pickup
+        # timeout. Persisted so a mid-run restart keeps re-establishing the driver.
+        self.driver_lost = False
 
     @property
     def name(self):
@@ -741,7 +748,23 @@ class JobState:
                 # batch with different historical counts (e.g. A=1, B=2 → B wrongly
                 # looks like an entry even though A's driver already covers it).
                 is_rerun_entry = self.rerun_is_entry
-                if driver_dispatched and not is_rerun_entry:
+                # Orphaned tail: if the driver gave up mid-chain (its member finalized
+                # via infra give-up, which acked the sole SQS message with no
+                # redelivery), the nearest non-skipped predecessor carries driver_lost.
+                # No driver remains to run this member, so dispatch it as a fresh entry
+                # (a new runner then drives the rest of the tail). Walk back past
+                # SKIPPED members (cache/filter hits never had a driver here); the
+                # first real predecessor decides. A member the new entry's driver later
+                # covers sees that driver (QUEUED/RUNNING/SUCCESS, not driver_lost) as
+                # its nearest predecessor and stays suppressed.
+                driver_lost_above = False
+                for e in reversed(earlier):
+                    pj = ws.jobs.get(e)
+                    if pj is None or pj.status == JobStatus.SKIPPED:
+                        continue
+                    driver_lost_above = getattr(pj, "driver_lost", False)
+                    break
+                if driver_dispatched and not (is_rerun_entry or driver_lost_above):
                     # The chain driver runs this member back-to-back on the shared
                     # runner — there is no queue wait — so show it in_progress right
                     # away instead of flashing a misleading queued/pending check
@@ -777,8 +800,9 @@ class JobState:
                     )
                     return
                 # Chain entry: the head, the first member after a cache/filter-skipped
-                # head, or the earliest member of a re-run. Dispatch it on the
-                # effective pool; the runner drives the rest of the chain from here.
+                # head, the earliest member of a re-run, or the first uncovered member
+                # after a mid-chain driver give-up (driver_lost_above). Dispatch it on
+                # the effective pool; the runner drives the rest of the chain from here.
                 route_runs_on = ws.workflow.job_chain_effective_runs_on(head)
 
         target = (
@@ -2054,6 +2078,7 @@ class WorkflowState:
                     "rerun_count": js.rerun_count,
                     "run_attempt_started_at": js.run_attempt_started_at,
                     "rerun_is_entry": js.rerun_is_entry,
+                    "driver_lost": js.driver_lost,
                 }
                 for name, js in self.jobs.items()
             },
@@ -2148,6 +2173,7 @@ class WorkflowState:
             js.rerun_count = rec.get("rerun_count", 0) or 0
             js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
             js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
+            js.driver_lost = bool(rec.get("driver_lost", False))
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -2314,6 +2340,8 @@ class WorkflowState:
         # job chain among the members it reset (see below); clearing it here means a
         # member demoted out of entry on a later re-run does not keep a stale True.
         js.rerun_is_entry = False
+        # A re-run gets a fresh driver, so clear any give-up marker from a prior run.
+        js.driver_lost = False
         # Post a NEW check run for the re-run instead of reusing the old one.
         # GitHub does NOT allow un-completing a check: PATCHing a completed check
         # back to queued/in_progress is silently ignored (status stays
@@ -2585,6 +2613,13 @@ class WorkflowState:
                         f"  [warn] could not render Result for {js.name!r}: "
                         f"{type(e).__name__}: {e}"
                     )
+            # An infra give-up final (the controller exhausted redelivery and wrote
+            # this member's terminal state, then acked the sole SQS message) means no
+            # driver remains to walk the rest of the job chain. Flag it so kick()
+            # dispatches the next uncovered member as a fresh chain entry (see kick()'s
+            # driver_lost_above). Harmless for non-chain jobs (no successors read it).
+            if payload.get("infra_error"):
+                js.driver_lost = True
             js.finish(
                 success=(rc == 0),
                 output=output,

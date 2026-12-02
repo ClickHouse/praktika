@@ -92,6 +92,7 @@ def _make_state(s3, statuses, always_run=()):
         js.rerun_count = 0
         js.run_attempt_started_at = 0.0
         js.rerun_is_entry = False
+        js.driver_lost = False
         js.cancel_reason = None
         js._workflow_state = state
         state.jobs[name] = js

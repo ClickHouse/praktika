@@ -550,5 +550,56 @@ def test_sweep_with_no_running_jobs_is_noop():
     state.sweep_liveness()  # must not raise
 
 
+def test_job_chain_orphaned_tail_dispatched_after_driver_give_up(monkeypatch):
+    """When a job chain driver gives up mid-chain (its member finalized via infra
+    give-up -> predecessor driver_lost), the next uncovered member must be dispatched
+    as a FRESH chain entry — not suppressed as 'run by the chain driver', since no
+    driver remains to walk the tail."""
+    dispatched = []
+    fake_check = _FakeCheck()
+    monkeypatch.setattr(state_mod.JobCheckRun, "queue", lambda *a, **k: fake_check)
+
+    def _ws(b_driver_lost):
+        return types.SimpleNamespace(
+            can_post_checks=True,
+            workflow=types.SimpleNamespace(
+                name="CI",
+                job_chain_head_name=lambda name: "A",
+                get_job_chain=lambda name: ["A", "B", "C"],
+                job_chain_effective_runs_on=lambda name: ["arm-small"],
+            ),
+            _gh_token="token",
+            _repo="org/repo",
+            _head_sha="sha",
+            local_mode=False,
+            _dispatch=lambda job_state, target: (dispatched.append(target), (True, ""))[1],
+            jobs={
+                "A": types.SimpleNamespace(
+                    status=JobStatus.SUCCESS, driver_lost=False, runner_instance_id=""
+                ),
+                "B": types.SimpleNamespace(
+                    status=JobStatus.FAILURE,
+                    driver_lost=b_driver_lost,
+                    runner_instance_id="",
+                ),
+            },
+        )
+
+    # Driver gave up at B -> C is dispatched as a fresh entry.
+    job = types.SimpleNamespace(name="C", runs_on=["arm-small"], always_run=False)
+    js = JobState(job, workflow_state=_ws(b_driver_lost=True))
+    js.status = JobStatus.READY
+    js.kick()
+    assert dispatched, "orphaned successor must be dispatched as a fresh chain entry"
+
+    # Control: B finalized normally (driver alive) -> C stays suppressed, no dispatch.
+    dispatched.clear()
+    job2 = types.SimpleNamespace(name="C", runs_on=["arm-small"], always_run=False)
+    js2 = JobState(job2, workflow_state=_ws(b_driver_lost=False))
+    js2.status = JobStatus.READY
+    js2.kick()
+    assert not dispatched, "a member the driver still covers must not self-dispatch"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
