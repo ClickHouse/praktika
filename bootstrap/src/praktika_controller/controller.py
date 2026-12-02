@@ -109,8 +109,17 @@ def _release_resume_lock(s3, bucket, run_id, log):
 
 
 class InfraOrchestrationError(RuntimeError):
-    """Raised when the orchestrator subprocess exits with INFRA_EXIT_CODE, so
-    the poll loop releases the message and replaces the instance for a retry."""
+    """Raised when the orchestrator/job subprocess exits with INFRA_EXIT_CODE, so
+    the poll loop releases the message and replaces the instance for a retry.
+
+    ``target`` optionally carries the final-state coordinates of the specific job
+    chain member that could not be published/read (``final_state_s3_bucket``,
+    ``final_state_s3_key``, ``job_name``), so a give-up terminal write targets that
+    member instead of the dispatched entry task."""
+
+    def __init__(self, *args, target=None):
+        super().__init__(*args)
+        self.target = target
 
 
 def _instance_runtime_tags() -> tuple[str, str]:
@@ -371,6 +380,24 @@ def _s3_key_exists(s3, bucket: str, key: str, log) -> bool:
             e,
         )
         return False
+
+
+def _read_job_chain_infra_target(clone_dir: str, log):
+    """Read the job chain infra-target file (final-state coordinates of the member
+    the runner could not publish/read) from the clone's ci/tmp. Returns a dict with
+    final_state_s3_bucket / final_state_s3_key / job_name, or None if absent/invalid.
+    Must match job_runner._INFRA_TARGET_FILE."""
+    path = os.path.join(clone_dir, "ci", "tmp", "job_chain_infra_target.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("final_state_s3_key"):
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not read job chain infra target: %s: %s", type(e).__name__, e)
+    return None
 
 
 def _write_infra_failure_final(task, exc: Exception, log) -> bool:
@@ -947,10 +974,15 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
         # orchestrator (workflow) path above. For a job chain this re-drives the whole
         # chain: finalized members resume, the unpublished one re-runs/republishes.
         if rc == INFRA_EXIT_CODE:
+            # A job chain may have aborted on a LATER member whose terminal state
+            # could not be published/read; the runner recorded that member's
+            # coordinates in the clone's ci/tmp. Carry them so a give-up terminal
+            # write finalizes that member, not the dispatched entry.
             raise InfraOrchestrationError(
                 f"job infra failure (rc={INFRA_EXIT_CODE}) for {job_name!r} on "
                 f"attempt {receive_count}: "
-                f"{stderr_output.strip()[:300] if stderr_output else ''}"
+                f"{stderr_output.strip()[:300] if stderr_output else ''}",
+                target=_read_job_chain_infra_target(clone_dir, log),
             )
 
         return {
@@ -1244,7 +1276,12 @@ def poll():
                 isinstance(payload, dict)
                 and payload.get("type") == "job_task"
                 and give_up
-                and _write_infra_failure_final(payload, exc, log)
+                # A job chain abort carries the unpublished member's coordinates
+                # (InfraOrchestrationError.target); overlay them so the terminal
+                # write finalizes that member, not the dispatched entry task.
+                and _write_infra_failure_final(
+                    {**payload, **(getattr(exc, "target", None) or {})}, exc, log
+                )
             ):
                 try:
                     sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)

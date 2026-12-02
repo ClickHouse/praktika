@@ -636,6 +636,11 @@ def _run_single(task, workflow, job, gh_token=None, local=False, timestamp=False
 # Filename (in the shared ci/tmp) of the heartbeat file the controller's
 # Heartbeat follows. Must match controller.py's set_heartbeat_file path.
 _HEARTBEAT_FILE_NAME = "job_chain_heartbeat.json"
+# Filename (in the shared ci/tmp) naming the member whose terminal state could not
+# be published/read before a job chain infra-abort. On INFRA_EXIT_CODE the controller
+# reads it so its give-up terminal write targets THIS member's final.json, not the
+# dispatched entry's. Must match controller.py's _read_job_chain_infra_target path.
+_INFRA_TARGET_FILE = "job_chain_infra_target.json"
 _DEP_SUCCESS_STATUSES = {"success", "skipped"}
 _DEP_FAIL_STATUSES = {"failure", "cancelled", "error", "dropped"}
 
@@ -844,6 +849,33 @@ def _clear_heartbeat_file():
         print(f"  [warn] could not clear heartbeat file: {type(e).__name__}: {e}")
 
 
+def _write_infra_target(member_task):
+    """Record the member whose terminal state could not be published/read before a
+    job chain infra-abort, so the controller's give-up terminal write targets THIS
+    member's final.json instead of the dispatched entry's. Written to local disk
+    (which still works when the abort is an S3-write outage). Best-effort."""
+    from ..settings import Settings
+
+    try:
+        Path(Settings.TEMP_DIR).mkdir(parents=True, exist_ok=True)
+        with open(
+            Path(Settings.TEMP_DIR) / _INFRA_TARGET_FILE, "w", encoding="utf-8"
+        ) as f:
+            json.dump(
+                {
+                    "final_state_s3_bucket": member_task.get("final_state_s3_bucket"),
+                    "final_state_s3_key": member_task.get("final_state_s3_key"),
+                    "job_name": member_task.get("job_name"),
+                },
+                f,
+            )
+    except Exception as e:
+        print(
+            f"  [warn] could not write job chain infra target: "
+            f"{type(e).__name__}: {e}"
+        )
+
+
 # Filename (in the shared ci/tmp) listing job chain members that ACTUALLY ran on
 # this runner. A later member's _pre_run (runner.py) reads it to tell a required
 # artifact already materialized locally by an earlier member (skip download) from
@@ -1035,7 +1067,13 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
         # (re-running it could flip it to success and wrongly unblock them). A
         # re-run instead deletes final.json (_reset_job), so reset members are not
         # seen here and do re-run.
-        done = _load_final(s3, bucket, member_task["final_state_s3_key"])
+        try:
+            done = _load_final(s3, bucket, member_task["final_state_s3_key"])
+        except JobChainInfraError:
+            # Could not read this member's terminal state -> abort. Record it as the
+            # infra target so a controller give-up finalizes THIS member, not the entry.
+            _write_infra_target(member_task)
+            raise
         if done is not None:
             env = done.get("environment")
             if isinstance(env, dict):
@@ -1127,6 +1165,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
                         f"could not be published — stopping the chain and exiting "
                         f"INFRA_EXIT_CODE so the controller redelivers it"
                     )
+                    _write_infra_target(member_task)
                     overall_rc = max(overall_rc, INFRA_EXIT_CODE)
                     break
                 failed_or_skipped.add(member_name)
@@ -1170,6 +1209,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
                 f"published — stopping the chain and exiting INFRA_EXIT_CODE so the "
                 f"controller redelivers the chain to a fresh driver"
             )
+            _write_infra_target(member_task)
             overall_rc = max(overall_rc, INFRA_EXIT_CODE)
             break
         # Only a BLOCKING failure blocks downstream members: a member whose Result

@@ -549,5 +549,30 @@ def test_write_terminal_failure_reports_publish_outcome(monkeypatch):
     assert job_runner._write_terminal_failure(_OkS3(), {"job_name": "M"}, "x") is True
 
 
+def test_write_infra_target_records_member_coordinates(monkeypatch, tmp_path):
+    """job_runner._write_infra_target drops exactly the failed member's final-state
+    coordinates (not the whole task) so the controller's give-up write can target it."""
+    import json as _json
+
+    from praktika.orchestrator import job_runner
+    from praktika.settings import Settings
+
+    monkeypatch.setattr(Settings, "TEMP_DIR", str(tmp_path))
+    job_runner._write_infra_target(
+        {
+            "final_state_s3_bucket": "b",
+            "final_state_s3_key": "runs/1/Member/final.json",
+            "job_name": "Member",
+            "environment": {"ignored": True},
+        }
+    )
+    data = _json.loads((tmp_path / "job_chain_infra_target.json").read_text())
+    assert data == {
+        "final_state_s3_bucket": "b",
+        "final_state_s3_key": "runs/1/Member/final.json",
+        "job_name": "Member",
+    }
+
+
 if __name__ == "__main__":
     unittest.main()
