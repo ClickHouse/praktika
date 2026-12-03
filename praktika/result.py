@@ -2051,7 +2051,9 @@ class _ResultS3:
             top_ext=top_ext,
         )
         if not changed and not dirty:
-            print("Workflow report unchanged - skip upload")
+            # No per-loop log here: this runs every poll (~WAIT_POLL_INTERVAL_S)
+            # and is almost always a no-op, so it would flood the run log. The
+            # poll cadence is logged once at DAG-drive start instead.
             return False
         print(change_log if changed else "Workflow report retrying previous failed upload")
         try:

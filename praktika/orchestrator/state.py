@@ -126,8 +126,11 @@ HEARTBEAT_TIMEOUT_S = int(getattr(Settings, "HEARTBEAT_TIMEOUT_S", 900) or 900)
 
 # wait() blocks for this long between S3 sweeps. Kept short so the
 # orchestrator reacts quickly to cancel signals and finished jobs (no
-# SQS long-poll any more).
-WAIT_POLL_INTERVAL_S = 10
+# SQS long-poll any more): each non-job chain DAG handoff costs up to one
+# interval, so this is the handoff-latency knob. Settings-configurable
+# (default 2s) so a project can trade handoff speed against sweep volume
+# without forking.
+WAIT_POLL_INTERVAL_S = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
 
 # Hard cap on how many times one job may be re-run within a single run (per
 # run_id / commit; a new push starts a fresh run at 0). A pure defence backstop:
@@ -522,6 +525,9 @@ class JobState:
         # test selection pins its CIDB cutoff to the re-run; 0 on first attempt.
         # Persisted in the run snapshot so it survives an orchestrator restart.
         self.run_attempt_started_at = 0.0
+        # Job chain re-run: True on the one reset member apply_rerun elects as the
+        # chain entry (the earliest); kick() dispatches it. Persisted in the snapshot.
+        self.rerun_is_entry = False
 
     @property
     def name(self):
@@ -693,13 +699,81 @@ class JobState:
         self._create_check()
 
         ws = self._workflow_state
+
+        # Job chain dispatch (see docs/job-chains.md). A member is normally
+        # run by the chain driver — the runner that picked up an EARLIER member — and
+        # must NOT get its own SQS task. But if no earlier member was ever dispatched
+        # (e.g. the head was cache/filter-SKIPPED), this member is the chain entry and
+        # must be dispatched itself, on the job chain's effective pool, so the runner
+        # drives the rest of the chain from here.
+        route_runs_on = self.job.runs_on
+        if ws is not None and not ws.local_mode:
+            head = ws.workflow.job_chain_head_name(self.name)
+            chain = ws.workflow.get_job_chain(head)
+            if len(chain) > 1:  # this job belongs to a job chain
+                idx = chain.index(self.name)
+                earlier = chain[:idx]
+                driver_dispatched = any(
+                    ws.jobs[e].status
+                    in (
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.SUCCESS,
+                        JobStatus.FAILURE,
+                    )
+                    for e in earlier
+                    if e in ws.jobs
+                )
+                # A reset member elected as the chain entry (apply_rerun) is dispatched
+                # even though earlier members already ran; others stay suppressed.
+                is_rerun_entry = self.rerun_is_entry
+                if driver_dispatched and not is_rerun_entry:
+                    # The chain driver runs this member back-to-back on the shared
+                    # runner — there is no queue wait — so show it in_progress right
+                    # away instead of flashing a misleading queued/pending check
+                    # (members often finish before the first heartbeat lands).
+                    # Internal status stays QUEUED so the pickup-timeout still guards
+                    # a member the driver never reaches; a heartbeat then flips it to
+                    # RUNNING (sweep_liveness) as usual.
+                    # All members share one runner, so adopt the chain driver's
+                    # instance id (from the nearest earlier member that recorded one)
+                    # for the check summary and the member's report row now, rather
+                    # than waiting for this member's own first heartbeat.
+                    driver_instance = ""
+                    for e in reversed(earlier):
+                        inst = getattr(ws.jobs.get(e), "runner_instance_id", "") or ""
+                        if inst:
+                            driver_instance = inst
+                            break
+                    if driver_instance:
+                        self.runner_instance_id = driver_instance
+                    summary = (
+                        f"RUNNING on runner `{driver_instance}` (job chain)."
+                        if driver_instance
+                        else "RUNNING: running on the job chain runner."
+                    )
+                    self._update_check(
+                        lambda c, s=summary: c.set_in_progress(
+                            output={"title": "RUNNING", "summary": s}
+                        )
+                    )
+                    print(
+                        f"[KICK ] {self.name:70s} runs_on={runs_on}  "
+                        f"-> (job chain member, run by chain driver)"
+                    )
+                    return
+                # Chain entry: the head, the first member after a cache/filter-skipped
+                # head, or the earliest member of a re-run. Dispatch it on the
+                # effective pool; the runner drives the rest of the chain from here.
+                route_runs_on = ws.workflow.job_chain_effective_runs_on(head)
+
         target = (
             "local"
             if ws is not None and ws.local_mode
-            else _queue_for_runs_on(self.job.runs_on)
+            else _queue_for_runs_on(route_runs_on)
         )
         assert target is not None, (
-            f"Job {self.name!r} has no dispatch target: runs_on={self.job.runs_on!r} "
+            f"Job {self.name!r} has no dispatch target: runs_on={route_runs_on!r} "
             f"and orchestrator is not in local mode"
         )
 
@@ -1933,6 +2007,7 @@ class WorkflowState:
                     "skip_details_url": js.skip_details_url,
                     "rerun_count": js.rerun_count,
                     "run_attempt_started_at": js.run_attempt_started_at,
+                    "rerun_is_entry": js.rerun_is_entry,
                 }
                 for name, js in self.jobs.items()
             },
@@ -2026,6 +2101,7 @@ class WorkflowState:
             js.skip_details_url = rec.get("skip_details_url")
             js.rerun_count = rec.get("rerun_count", 0) or 0
             js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
+            js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -2091,6 +2167,21 @@ class WorkflowState:
                 ):
                     to_reset.add(dep)
                     frontier.append(dep)
+        # A member is re-run only once its whole job chain is idle: defer the reset
+        # while any member is still non-terminal (return it as `failed` so sweep_rerun
+        # retries). Avoids a second driver racing the one still walking the chain.
+        deferred = set()
+        for head in {self.workflow.job_chain_head_name(n) for n in to_reset}:
+            chain = self.workflow.get_job_chain(head)
+            if len(chain) <= 1:
+                continue  # not a job chain
+            if any(
+                m in self.jobs and self.jobs[m].status not in _TERMINAL for m in chain
+            ):
+                deferred |= {m for m in chain if m in to_reset}
+        if deferred:
+            print(f"[RERUN] deferring {sorted(deferred)}: job chain still running")
+            to_reset -= deferred
         # One timestamp for the whole re-run batch so all jobs reset together
         # agree on the test-selection cutoff (mirrors GitHub Actions, where every
         # job in a re-run shares the attempt's run_started_at).
@@ -2098,9 +2189,19 @@ class WorkflowState:
         reset_ok = {
             name for name in to_reset if self._reset_job(name, attempt_started_at)
         }
-        # Whatever we meant to reset but couldn't (only reason: _reset_job
-        # returned False) must be retried, not consumed.
-        failed = to_reset - reset_ok
+        # Elect one entry per job chain (earliest reset member); kick() dispatches it,
+        # the rest are driven by it. _reset_job defaulted the flag to False.
+        for head in {self.workflow.job_chain_head_name(n) for n in reset_ok}:
+            chain = self.workflow.get_job_chain(head)
+            if len(chain) <= 1:
+                continue  # not a job chain
+            entry = next((m for m in chain if m in reset_ok), None)
+            if entry is not None:
+                self.jobs[entry].rerun_is_entry = True
+        # Whatever we meant to reset but couldn't — _reset_job returned False (stale
+        # final.json), or we deferred it behind a live job chain driver — must be
+        # retried, not consumed.
+        failed = (to_reset - reset_ok) | deferred
         return reset_ok, failed
 
     def _reset_job(self, name, attempt_started_at):
@@ -2146,6 +2247,10 @@ class WorkflowState:
         js.filter_reason = None
         js.rerun_count += 1
         js.run_attempt_started_at = attempt_started_at
+        # Default: not the chain entry. apply_rerun elects exactly one entry per
+        # job chain among the members it reset (see below); clearing it here means a
+        # member demoted out of entry on a later re-run does not keep a stale True.
+        js.rerun_is_entry = False
         # Post a NEW check run for the re-run instead of reusing the old one.
         # GitHub does NOT allow un-completing a check: PATCHing a completed check
         # back to queued/in_progress is silently ignored (status stays
@@ -2804,10 +2909,11 @@ class WorkflowState:
                         js.status = JobStatus.READY
                         ready.append(js)
                 continue
-            # A dep that FAILED but is non_blocking
-            # (do_not_block_pipeline_on_failure) counts as success-equivalent
-            # for dependency resolution: its failure is advisory, so it must
-            # neither cancel dependents nor hold them back.
+            # A dep that FAILED but is non_blocking (do_not_block_pipeline_on_failure)
+            # counts as success-equivalent for dependency resolution: its failure is
+            # advisory, so it must neither cancel dependents nor hold them back. A job
+            # chain predecessor is an ordinary (cascading) dep: a member's blocking
+            # failure cancels the rest of its chain (fail-stop pipeline).
             if any(
                 d.status == JobStatus.FAILURE and not getattr(d, "non_blocking", False)
                 for d in deps

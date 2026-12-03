@@ -349,12 +349,36 @@ class Runner:
     def _pre_run(self, workflow, job, local_job_run=False):
         if job.name == Settings.CI_CONFIG_JOB_NAME:
             GH.print_actions_debug_info()
-        dirty = Shell.get_output("git status --short", verbose=False) or ""
+        # --ignore-submodules=dirty: skip the nested per-submodule work-tree scan
+        # (159 submodules / ~700k files in this repo), which added 40-75s to each
+        # build job's state note. Still reports every superproject change and any
+        # submodule whose checked-out commit moved; nothing parses these notes.
+        dirty = (
+            Shell.get_output(
+                "git status --short --ignore-submodules=dirty", verbose=False
+            )
+            or ""
+        )
         if dirty:
             print(f"NOTE: Dirty repo state before job start:\n{dirty}")
         else:
             print("NOTE: Repo state is clean before job start")
         env = _Environment.get()
+
+        # Job chain: announce that this job runs as part of a chain pinned to one
+        # runner with a shared, un-cleaned ci/tmp. Logged once per member at its
+        # start (each member runs as its own `praktika orchestrate job`).
+        # See docs/job-chains.md.
+        job_chain = workflow.get_job_chain(
+            workflow.job_chain_head_name(job.name)
+        )
+        if len(job_chain) > 1:
+            role = "head" if workflow.is_job_chain_head(job.name) else "member"
+            print(
+                f"NOTE: job [{job.name}] is a job chain {role} "
+                f"(chain: {' -> '.join(job_chain)}); runs on the head's "
+                f"runner with a shared ci/tmp and no cleanup between members"
+            )
 
         result = Result(
             name=job.name,
@@ -406,17 +430,57 @@ class Runner:
             else:
                 prefixes = [env.get_s3_prefix()] * len(required_artifacts)
             missing_artifacts = []
+            # Job chain: an artifact produced by an EARLIER member of this job's
+            # job chain that ACTUALLY RAN on this runner was generated in the shared,
+            # un-cleaned ci/tmp (same runner, no clean between members), so it is
+            # already on local disk at the path the producing job wrote it. Skip the
+            # download entirely — there is NO S3 fallback for such artifacts: it is
+            # the consuming job script's responsibility to read it from its known
+            # workspace location rather than from INPUT_DIR.
+            #
+            # A predecessor that did NOT run here — cache/filter-skipped, or ran on a
+            # different runner before an infra-resume on a fresh ci/tmp — has its
+            # output only in S3 and must still download. The chain driver records the
+            # members it ran in `job_chain_ran.json`. See docs/job-chains.md.
+            idx = job_chain.index(job.name) if job.name in job_chain else 0
+            job_chain_predecessors = set(job_chain[:idx])
+            job_chain_ran = set()
+            if job_chain_predecessors:
+                ran_path = Path(Settings.TEMP_DIR) / "job_chain_ran.json"
+                if ran_path.is_file():
+                    try:
+                        with open(ran_path, "r", encoding="utf-8") as f:
+                            job_chain_ran = set(json.load(f) or [])
+                    except Exception:
+                        job_chain_ran = set()
             for artifact, prefix in zip(required_artifacts, prefixes):
+                if (
+                    artifact._provided_by in job_chain_predecessors
+                    and artifact._provided_by in job_chain_ran
+                ):
+                    print(
+                        f"NOTE: artifact [{artifact.name}] is provided by job chain "
+                        f"member [{artifact._provided_by}] which ran on this runner — "
+                        f"already materialized in the workspace; skipping download "
+                        f"(the job script reads it from its workspace location)"
+                    )
+                    continue
                 if artifact.compress_zst:
                     assert not isinstance(
                         artifact.path, (tuple, list)
                     ), "Not yes supported for compressed artifacts"
-                    artifact.path = f"{Path(artifact.path).name}.zst"
-
-                if isinstance(artifact.path, (tuple, list)):
-                    artifact_paths = artifact.path
+                    # Do not mutate the shared Artifact.Config.path: multiple chain
+                    # members/jobs can consume the same artifact object, and mutating
+                    # it again would append ".zst" a second time (double suffix,
+                    # wrong S3 key).
+                    download_path = f"{Path(artifact.path).name}.zst"
                 else:
-                    artifact_paths = [artifact.path]
+                    download_path = artifact.path
+
+                if isinstance(download_path, (tuple, list)):
+                    artifact_paths = download_path
+                else:
+                    artifact_paths = [download_path]
 
                 for artifact_path in artifact_paths:
                     if "*" in artifact_path:
@@ -1416,7 +1480,14 @@ class Runner:
                     traceback.print_exc()
                     print(f"ERROR: failed to notify Slack users: {e}")
 
-        dirty = Shell.get_output("git status --short", verbose=False) or ""
+        # --ignore-submodules=dirty: see _pre_run. This after-job note is a job's
+        # last step, so the scan directly delayed every job that depends on it.
+        dirty = (
+            Shell.get_output(
+                "git status --short --ignore-submodules=dirty", verbose=False
+            )
+            or ""
+        )
         if dirty:
             print(f"NOTE: Dirty repo state after job:\n{dirty}")
         else:

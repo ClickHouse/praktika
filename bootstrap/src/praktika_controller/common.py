@@ -729,6 +729,7 @@ class Heartbeat:
         status="running",
         fields=None,
         log=None,
+        heartbeat_file=None,
     ):
         self._s3 = s3_client
         self._bucket = bucket
@@ -740,6 +741,43 @@ class Heartbeat:
         self._thread = None
         self._log = log or logging.getLogger(__name__)
         self._lock = threading.Lock()
+        # Job chain: the job runner rewrites this file as it walks the chain so the
+        # heartbeat follows the live member (its key + phase); absent for a normal job.
+        self._heartbeat_file = heartbeat_file
+        # Beat immediately when it names a new member's key so a short chain member
+        # (finishing within one _interval) still heartbeats under its own key; poll on
+        # a short tick while keeping the steady write cadence at _interval.
+        self._last_key = None
+        self._last_beat_ts = 0.0
+        self._poll = min(self._interval, 5)
+
+    def set_heartbeat_file(self, path):
+        self._heartbeat_file = path
+
+    def _resolve_target(self):
+        """Return (key, extra_fields): the live job chain member's heartbeat key +
+        phase from the heartbeat file when present and valid, else the task's own
+        key."""
+        key = self._key
+        extra = {}
+        pf = self._heartbeat_file
+        if pf:
+            try:
+                with open(pf, "r", encoding="utf-8") as f:
+                    ptr = json.load(f)
+                hk = ptr.get("heartbeat_s3_key")
+                if hk:
+                    key = hk
+                    phase = ptr.get("phase")
+                    if phase:
+                        extra["phase"] = phase
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                self._log.warning(
+                    "heartbeat file read failed: %s: %s", type(e).__name__, e
+                )
+        return key, extra
 
     def start(self):
         self._beat()
@@ -760,21 +798,29 @@ class Heartbeat:
 
     def _beat(self):
         try:
+            key, extra = self._resolve_target()
             with self._lock:
                 body = {"ts": time.time(), "status": self._status}
                 body.update(self._fields)
+            body.update(extra)
             self._s3.put_object(
                 Bucket=self._bucket,
-                Key=self._key,
+                Key=key,
                 Body=json.dumps(body).encode(),
                 ContentType="application/json",
             )
+            self._last_key = key
+            self._last_beat_ts = time.time()
         except Exception as e:
             self._log.warning("heartbeat put failed: %s: %s", type(e).__name__, e)
 
     def _run(self):
-        while not self._stop.wait(self._interval):
-            self._beat()
+        # Short poll so a heartbeat-file flip (new job chain member) is beaten
+        # promptly; otherwise beat at the steady _interval cadence.
+        while not self._stop.wait(self._poll):
+            key, _ = self._resolve_target()
+            if key != self._last_key or (time.time() - self._last_beat_ts) >= self._interval:
+                self._beat()
 
     def update(self, *, status=None, **fields):
         with self._lock:

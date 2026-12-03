@@ -476,5 +476,78 @@ class TestRunner(unittest.TestCase):
         self.assertIsNotNone(result.duration)
         self.assertGreater(result.duration, 0)
 
+def test_load_final_payload_missing_and_infra_error(monkeypatch):
+    """Resume read semantics (job_runner._load_final): a present object -> payload; a
+    confirmed-missing key -> None (the member should run); a persistent non-missing S3
+    error -> JobChainInfraError after retries, so the chain aborts instead of silently
+    re-running an already-finalized member."""
+    import io
+    import json as _json
+
+    from praktika.orchestrator import job_runner
+
+    monkeypatch.setattr(job_runner.time, "sleep", lambda *_a, **_k: None)
+
+    class _MissingKey(Exception):
+        response = {"Error": {"Code": "NoSuchKey"}}
+
+    class _S3:
+        def __init__(self, mode):
+            self.mode = mode
+            self.calls = 0
+
+        def get_object(self, Bucket, Key):
+            self.calls += 1
+            if self.mode == "ok":
+                return {"Body": io.BytesIO(_json.dumps({"rc": 0}).encode())}
+            if self.mode == "missing":
+                raise _MissingKey()
+            raise RuntimeError("throttled")  # non-missing, transient-looking
+
+    assert job_runner._load_final(_S3("ok"), "b", "k") == {"rc": 0}
+    assert job_runner._load_final(_S3("missing"), "b", "k") is None
+
+    s3 = _S3("err")
+    try:
+        job_runner._load_final(s3, "b", "k")
+        assert False, "expected JobChainInfraError"
+    except job_runner.JobChainInfraError:
+        pass
+    assert s3.calls == 5  # retried every attempt before raising
+
+
+def test_write_terminal_failure_reports_publish_outcome(monkeypatch):
+    """job_runner._write_terminal_failure returns True once published and False after
+    exhausting retries, so the chain can stop + redeliver instead of stranding the
+    tail behind a member the orchestrator never sees finalize."""
+    from praktika.orchestrator import job_runner
+
+    monkeypatch.setattr(job_runner.time, "sleep", lambda *_a, **_k: None)
+    task = {
+        "final_state_s3_bucket": "b",
+        "final_state_s3_key": "runs/r/m/final.json",
+        "job_name": "M",
+    }
+
+    class _OkS3:
+        def put_object(self, **_):
+            return {}
+
+    class _FailS3:
+        def __init__(self):
+            self.calls = 0
+
+        def put_object(self, **_):
+            self.calls += 1
+            raise RuntimeError("s3 down")
+
+    assert job_runner._write_terminal_failure(_OkS3(), task, "stalled") is True
+    f = _FailS3()
+    assert job_runner._write_terminal_failure(f, task, "stalled") is False
+    assert f.calls == 5  # retried every attempt before giving up
+    # Nothing to publish (no final key) is treated as published.
+    assert job_runner._write_terminal_failure(_OkS3(), {"job_name": "M"}, "x") is True
+
+
 if __name__ == "__main__":
     unittest.main()

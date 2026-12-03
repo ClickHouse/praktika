@@ -109,7 +109,7 @@ def _release_resume_lock(s3, bucket, run_id, log):
 
 
 class InfraOrchestrationError(RuntimeError):
-    """Raised when the orchestrator subprocess exits with INFRA_EXIT_CODE, so
+    """Raised when the orchestrator/job subprocess exits with INFRA_EXIT_CODE, so
     the poll loop releases the message and replaces the instance for a retry."""
 
 
@@ -894,6 +894,12 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
             )
 
         if cm_heartbeat is not None:
+            # Job chain: the job runner may write this file (in the clone's ci/tmp)
+            # naming the live chained member's heartbeat key; the heartbeat follows
+            # it. Absent for normal jobs.
+            cm_heartbeat.set_heartbeat_file(
+                os.path.join(clone_dir, "ci", "tmp", "job_chain_heartbeat.json")
+            )
             cm_heartbeat.update(phase="resolving_runtime")
         with profile_step(log, "runtime: resolve venv + install praktika"):
             # ci_config was frozen into run metadata by the orchestrator and rides
@@ -932,6 +938,18 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
 
         if rc != 0 and stderr_output:
             log.error(stderr_output.rstrip())
+
+        # An infra failure (the job ran but couldn't publish/read its final state) is
+        # retryable: raise so the poll loop redelivers. On give-up (no more retries)
+        # the message is acked and the orchestrator's liveness timeout finalizes the
+        # in-flight job (a job chain fail-stops the tail). Distinct from an ordinary
+        # red build (rc=1), which is a real result the orchestrator consumes.
+        if rc == INFRA_EXIT_CODE:
+            raise InfraOrchestrationError(
+                f"job infra failure (rc={INFRA_EXIT_CODE}) for {job_name!r} on "
+                f"attempt {receive_count}: "
+                f"{stderr_output.strip()[:300] if stderr_output else ''}"
+            )
 
         return {
             "status": "ok" if rc == 0 else "error",
@@ -1224,15 +1242,30 @@ def poll():
                 isinstance(payload, dict)
                 and payload.get("type") == "job_task"
                 and give_up
-                and _write_infra_failure_final(payload, exc, log)
             ):
-                try:
-                    sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
-                    log.info("DONE: message deleted after infra failure final state")
-                except Exception:
-                    log.exception(
-                        "Failed to delete message after infra failure final state"
-                    )
+                # Retry budget exhausted. If the job RAN but couldn't finalize
+                # (InfraOrchestrationError), just ack — the orchestrator's liveness
+                # timeout finalizes the in-flight job and a job chain fail-stops its
+                # tail. We don't write a terminal final (it could overwrite an
+                # already-finalized member). For an infra failure BEFORE the job ran,
+                # write its terminal state promptly (no existing final to clobber).
+                acked = isinstance(
+                    exc, InfraOrchestrationError
+                ) or _write_infra_failure_final(payload, exc, log)
+                if acked:
+                    try:
+                        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+                        log.info("DONE: give-up; acked, liveness finalizes it")
+                    except Exception:
+                        log.exception("Failed to delete message on give-up")
+                else:
+                    try:
+                        sqs.change_message_visibility(
+                            QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0
+                        )
+                    except Exception:
+                        log.exception("Failed to release failed message for retry")
+                    log.info("DONE: message left for retry")
             else:
                 try:
                     sqs.change_message_visibility(

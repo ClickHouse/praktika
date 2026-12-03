@@ -41,7 +41,13 @@ def _job(name, always_run=False):
 def _make_state(s3, statuses, always_run=()):
     """Build a WorkflowState for the linear DAG A -> B -> C with given statuses."""
     state = WorkflowState.__new__(WorkflowState)
-    state.workflow = types.SimpleNamespace(name="PR")
+    # A -> B -> C is a plain data DAG, not a job chain: each job is its own 1-element
+    # chain, so apply_rerun's job chain-driver deferral guard is inert here.
+    state.workflow = types.SimpleNamespace(
+        name="PR",
+        job_chain_head_name=lambda name: name,
+        get_job_chain=lambda name: [name],
+    )
     state.local_mode = False
     state._s3 = s3
     state._cancel_s3_bucket = "test-bucket"
@@ -85,6 +91,7 @@ def _make_state(s3, statuses, always_run=()):
         js.skip_details_url = None
         js.rerun_count = 0
         js.run_attempt_started_at = 0.0
+        js.rerun_is_entry = False
         js.cancel_reason = None
         js._workflow_state = state
         state.jobs[name] = js
@@ -888,3 +895,75 @@ def test_override_repo_snapshot_replaces_pinned_value():
     # Empty override is a no-op (a plain resume passes nothing to override).
     state.override_repo_snapshot("", "")
     assert state._snapshot_sha == "fresh"
+
+
+def test_apply_rerun_defers_job_chain_member_while_driver_active():
+    """A re-run must not dispatch a fresh chain driver for a reset job chain member
+    while the ORIGINAL driver is still walking the chain — an in-flight later member
+    (no final.json yet) would be run a second time. The reset is deferred and
+    returned as `failed` so sweep_rerun retries once the driver leaves."""
+    s3 = _FakeS3()
+    # A -> B -> C are one job chain; A finished (FAILURE), B/C still in flight on the
+    # original driver.
+    state = _make_state(
+        s3,
+        {"A": JobStatus.FAILURE, "B": JobStatus.RUNNING, "C": JobStatus.QUEUED},
+    )
+    state.workflow.job_chain_head_name = lambda name: "A"
+    state.workflow.get_job_chain = lambda name: ["A", "B", "C"]
+
+    reset, failed = state.apply_rerun(["A"])
+    assert reset == set()
+    assert failed == {"A"}  # retained, not consumed
+    # Untouched: still terminal, counter not bumped (so no re-dispatch).
+    assert state.jobs["A"].status == JobStatus.FAILURE
+    assert state.jobs["A"].rerun_count == 0
+
+    # Driver has now left the chain (all members terminal) -> the retry resets A.
+    state.jobs["B"].status = JobStatus.SUCCESS
+    state.jobs["C"].status = JobStatus.SUCCESS
+    reset2, failed2 = state.apply_rerun(["A"])
+    assert reset2 == {"A"}
+    assert failed2 == set()
+    assert state.jobs["A"].status == JobStatus.PENDING
+    assert state.jobs["A"].rerun_count == 1
+
+
+def test_apply_rerun_elects_single_job_chain_entry_despite_count_skew():
+    """apply_rerun must elect exactly one chain ENTRY per job chain (the earliest reset
+    member), independent of each member's historical rerun_count. Regression for the
+    second-driver case: job chain A -> B with counts A=0, B=1 both reset in one batch
+    become A=1, B=2; a count-ordering heuristic (pred.rerun_count < self.rerun_count)
+    would wrongly flag B as an entry and let it self-dispatch a second driver even
+    though A's driver already covers it."""
+    s3 = _FakeS3()
+    # A -> B are one job chain, both terminal; C is unrelated (SUCCESS, not reset).
+    state = _make_state(
+        s3,
+        {"A": JobStatus.FAILURE, "B": JobStatus.FAILURE, "C": JobStatus.SUCCESS},
+    )
+    state.workflow.job_chain_head_name = lambda name: "A"
+    state.workflow.get_job_chain = lambda name: ["A", "B"]
+    # B carries a higher historical count than A (independent earlier reruns).
+    state.jobs["B"].rerun_count = 1
+
+    reset, failed = state.apply_rerun(["A", "B"])
+    assert reset == {"A", "B"}
+    assert failed == set()
+    assert state.jobs["A"].rerun_count == 1
+    assert state.jobs["B"].rerun_count == 2  # 2 > 1, yet B is NOT the entry
+    # Exactly one entry, and it is the earliest chain member.
+    assert state.jobs["A"].rerun_is_entry is True
+    assert state.jobs["B"].rerun_is_entry is False
+
+
+def test_get_ready_fail_stop_cascades_chain_members():
+    """Fail-stop: a chain predecessor is an ordinary cascading dep, so its blocking
+    failure cancels the rest of the chain (no ordering-only exception)."""
+    s3 = _FakeS3()
+    state = _make_state(
+        s3, {"A": JobStatus.FAILURE, "B": JobStatus.PENDING, "C": JobStatus.PENDING}
+    )
+    state.get_ready()
+    assert state.jobs["B"].status == JobStatus.CANCELLED
+    assert state.jobs["C"].status == JobStatus.CANCELLED

@@ -1746,14 +1746,32 @@
         // Move taskRects to outer scope so event handlers can access it
         let taskRects = [];
         let hoveredIndex = -1;
+        // Horizontal cursor position inside the canvas (device px). Drives the
+        // vertical time-cursor guide and the "+Nh Mm Ss" offset label drawn in
+        // drawTimeline. -1 means the pointer is outside the widget.
+        let hoverX = -1;
         // Jobs the hovered row depends on (needs), and the opposite — jobs that
         // depend on the hovered row. Highlighted in different colors in drawTimeline.
         let hoveredRequires = new Set();
         let hoveredRequiredBy = new Set();
+        // Members of the job chain (jobs colocated on one runner, run back-to-back)
+        // the hovered row belongs to. Empty when the hovered job isn't in a
+        // job chain. ext.job_chains is a list of ordered [head, ..., tail] chains.
+        let hoveredJobChain = new Set();
+
+        // Logical (CSS-px) canvas size. The backing store is scaled by the
+        // device pixel ratio so text and thin lines stay crisp on HiDPI
+        // screens; all drawing below works in these logical coordinates.
+        let cssW = 0, cssH = 0;
 
         function resizeCanvas() {
-            canvas.width = widget.clientWidth;
-            canvas.height = totalHeight;
+            const dpr = window.devicePixelRatio || 1;
+            cssW = widget.clientWidth;
+            cssH = totalHeight;
+            canvas.width = Math.round(cssW * dpr);
+            canvas.height = Math.round(cssH * dpr);
+            canvas.style.width = cssW + "px";
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             drawTimeline();
         }
         resizeCanvas();
@@ -1770,38 +1788,56 @@
         }
 
         function drawTimeline() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.clearRect(0, 0, cssW, cssH);
             taskRects = []; // Reset the array instead of declaring a new one
             const failedMarkers = [];
 
             const minStartTime = runtimeCache.json0.start_time;
             const currentUtcTimestamp = Date.now() / 1000;
             const maxTime = runtimeCache.json0?.duration ?? (currentUtcTimestamp - minStartTime);
-            const scaleX = canvas.width / maxTime;
+            const scaleX = cssW / maxTime;
 
             // Draw highlight background for hovered row
             if (hoveredIndex >= 0) {
                 const hy = hoveredIndex * (lineWidth + padding) - padding;
                 const isDark = document.body.classList.contains('night-theme');
                 ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.1)';
-                ctx.fillRect(0, hy, canvas.width, lineWidth + 2 * padding);
+                ctx.fillRect(0, hy, cssW, lineWidth + 2 * padding);
             }
 
-            // Highlight related rows: jobs the hovered row needs in one color,
-            // jobs that depend on the hovered row (the opposite direction) in another.
-            if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
+            // The needs / required-by relations are drawn later as thin ticks
+            // flanking the vertical time-cursor (see the hoverX block below) so
+            // they read against the guide line the pointer already carries.
+
+            // Mark every member of the hovered row's job chain with a thin,
+            // high-contrast tick in the offset slot, and join the members with a
+            // connector so the chain reads as one group even when the rows
+            // aren't adjacent. Contrast (black/white) instead of a tinted bar
+            // keeps the marks legible over any task colour.
+            const jobChainX = 2;              // offset slot for the job chain tick
+            const jobChainW = 2;              // tick thickness
+            if (hoveredJobChain.size > 0) {
+                const isDark = document.body.classList.contains('night-theme');
+                const jobChainColor = isDark ? 'rgba(255, 255, 255, 0.95)'
+                                            : 'rgba(0, 0, 0, 0.9)';
+                const memberYs = [];
                 results.forEach((task, index) => {
-                    let color = null;
-                    if (hoveredRequires.has(task.name)) {
-                        color = 'rgba(255, 180, 0, 0.35)';   // needs (upstream)
-                    } else if (hoveredRequiredBy.has(task.name)) {
-                        color = 'rgba(0, 160, 255, 0.35)';   // needed by (downstream)
-                    }
-                    if (!color) return;
+                    if (!hoveredJobChain.has(task.name)) return;
                     const ry = index * (lineWidth + padding) - padding;
-                    ctx.fillStyle = color;
-                    ctx.fillRect(0, ry, canvas.width, lineWidth + 2 * padding);
+                    const rh = lineWidth + 2 * padding;
+                    ctx.fillStyle = jobChainColor;
+                    ctx.fillRect(jobChainX, ry, jobChainW, rh);
+                    memberYs.push(ry + rh / 2);
                 });
+                if (memberYs.length > 1) {
+                    memberYs.sort((a, b) => a - b);
+                    ctx.strokeStyle = jobChainColor;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(jobChainX + jobChainW / 2, memberYs[0]);
+                    ctx.lineTo(jobChainX + jobChainW / 2, memberYs[memberYs.length - 1]);
+                    ctx.stroke();
+                }
             }
 
             results.forEach((task, index) => {
@@ -1811,7 +1847,7 @@
                 let x, width, color;
                 if (task.start_time === null) {
                     x = 0;
-                    width = canvas.width;
+                    width = cssW;
                     const getCss = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
                     const sl = (task.status || '').toLowerCase();
                     color = sl === "pending" ? getCss('--pending-bar-color') : getCss('--skipped-bar-color');
@@ -1848,11 +1884,95 @@
                 ctx.strokeStyle = "#ff3333";
                 ctx.stroke();
             });
+
+            // Vertical time-cursor: a guide line at the pointer's horizontal
+            // position with a floating "+Nh Mm Ss" label showing how far into
+            // the run that column is. Drawn on the canvas only, so it never
+            // reflows the page.
+            if (hoverX >= 0 && hoverX <= cssW) {
+                const isDark = document.body.classList.contains('night-theme');
+                const gx = Math.round(hoverX) + 0.5;   // snap guide to a crisp line
+                // Same thin, high-contrast stroke for the guide and its ticks.
+                const guideColor = isDark ? 'rgba(255, 255, 255, 0.55)' : 'rgba(0, 0, 0, 0.45)';
+
+                // Relation ticks on the guide: thin horizontal marks (ruler
+                // style) stepping off the cursor on each related row — the
+                // hovered row's needs reach to the left, the jobs it's
+                // required-by reach to the right. Same line as the guide.
+                if (hoveredRequires.size > 0 || hoveredRequiredBy.size > 0) {
+                    const len = 7;    // tick length along the row
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = guideColor;
+                    results.forEach((task, index) => {
+                        // Aim at the middle of the job bar (nudged up a touch),
+                        // and start right on the guide so the tick reads as a
+                        // branch off the vertical line.
+                        const barMid = index * (lineWidth + padding) + lineWidth / 2;
+                        const cy = Math.round(barMid) - 0.5;
+                        if (hoveredRequires.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx - len, cy);
+                            ctx.stroke();
+                        } else if (hoveredRequiredBy.has(task.name)) {
+                            ctx.beginPath();
+                            ctx.moveTo(gx, cy);
+                            ctx.lineTo(gx + len, cy);
+                            ctx.stroke();
+                        }
+                    });
+                }
+
+                // Guide line.
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(gx, 0);
+                ctx.lineTo(gx, cssH);
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = guideColor;
+                ctx.stroke();
+
+                // Offset label. maxTime/scaleX are in seconds from run start.
+                const offset = hoverX / scaleX;
+                const label = '+' + formatDuration(offset, true);
+                ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                ctx.textBaseline = 'top';
+                const padX = 5, padY = 3;
+                const tw = ctx.measureText(label).width;
+                const boxW = tw + padX * 2;
+                const boxH = 11 + padY * 2;
+                // Flip the label to the left of the cursor when it would overflow
+                // the right edge, so it stays fully visible. Round to whole pixels
+                // so the box and text stay sharp on HiDPI screens.
+                let boxX = Math.round(hoverX + 6);
+                if (boxX + boxW > cssW) boxX = Math.round(hoverX - 6 - boxW);
+                if (boxX < 0) boxX = 0;
+                const boxY = 2;
+                ctx.fillStyle = isDark ? 'rgba(20, 20, 20, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+                ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.25)';
+                ctx.lineWidth = 1;
+                if (ctx.roundRect) {
+                    ctx.beginPath();
+                    ctx.roundRect(boxX, boxY, boxW, boxH, 3);
+                    ctx.fill();
+                    ctx.stroke();
+                } else {
+                    ctx.fillRect(boxX, boxY, boxW, boxH);
+                    ctx.strokeRect(boxX, boxY, boxW, boxH);
+                }
+                ctx.fillStyle = isDark ? '#f0f0f0' : '#222';
+                ctx.fillText(label, boxX + padX, boxY + padY);
+                ctx.restore();
+            }
         }
 
         activeListeners.add(canvas, "mousemove", (event) => {
             const rect = canvas.getBoundingClientRect();
             const mouseY = event.clientY - rect.top;
+            // Map CSS px to the canvas's internal coordinate space so the time
+            // label lines up with the bars even if the two widths drift.
+            const prevHoverX = hoverX;
+            hoverX = (event.clientX - rect.left) * (cssW / rect.width);
 
             let hoveredTask = null;
             let newHoveredIndex = -1;
@@ -1871,6 +1991,13 @@
             const requiresMap = runtimeCache.json0?.ext?.job_requires || {};
             const requires = hoveredTask ? requiresMap[hoveredTask.name] : null;
 
+            // The job chain (ordered [head, ..., tail]) the hovered job is a
+            // member of, if any — used for the highlight and the tooltip below.
+            const jobChains = runtimeCache.json0?.ext?.job_chains || [];
+            const hoveredChain = hoveredTask
+                ? (jobChains.find(c => Array.isArray(c) && c.includes(hoveredTask.name)) || null)
+                : null;
+
             if (newHoveredIndex !== hoveredIndex) {
                 hoveredIndex = newHoveredIndex;
                 // Recompute related rows: the hovered job's needs, and the jobs
@@ -1884,6 +2011,7 @@
                         }
                     }
                 }
+                hoveredJobChain = new Set(hoveredChain || []);
                 drawTimeline();
                 // Native tooltip shown right on the hovered line: always the job
                 // name, plus the jobs it needs to finish first and the jobs that
@@ -1897,10 +2025,21 @@
                     if (hoveredRequiredBy.size > 0) {
                         tip += "\nrequired by:\n" + [...hoveredRequiredBy].map(r => "  " + r).join("\n");
                     }
+                    if (hoveredChain && hoveredChain.length > 1) {
+                        // Show the chain in execution order, marking the hovered
+                        // member so it's clear where it sits on the shared runner.
+                        tip += "\njob chain (runs on one runner):\n" + hoveredChain
+                            .map(r => (r === hoveredTask.name ? "> " : "  ") + r)
+                            .join("\n");
+                    }
                     canvas.title = tip;
                 } else {
                     canvas.title = "";
                 }
+            } else if (Math.round(hoverX) !== Math.round(prevHoverX)) {
+                // Row unchanged but the pointer moved horizontally — redraw so
+                // the time cursor and its "+Nh Mm Ss" label follow the pointer.
+                drawTimeline();
             }
 
             if (hoveredTask && statusWidget?.update) {
@@ -1915,8 +2054,10 @@
 
         activeListeners.add(canvas, "mouseleave", () => {
             hoveredIndex = -1;
+            hoverX = -1;
             hoveredRequires = new Set();
             hoveredRequiredBy = new Set();
+            hoveredJobChain = new Set();
             drawTimeline();
             if (statusWidget?.update && originalTask) {
                 statusWidget.update(

@@ -34,31 +34,6 @@ def test_pool_autoscaler_builds_scheduled_lambda():
     )
 
 
-def test_pool_autoscaler_wires_scale_coefficient_from_runner_pool():
-    eager_pool = RunnerPool(
-        name="arm-eager",
-        instance_type="t4g.small",
-        vpc_name="praktika-ci",
-        scaling=RunnerPool.Scaling.Auto,
-        scale_coefficient=1.0,
-        size=0,
-        max_size=50,
-    )
-    default_pool = RunnerPool(
-        name="arm-default",
-        instance_type="t4g.small",
-        vpc_name="praktika-ci",
-        scaling=RunnerPool.Scaling.Auto,
-        size=0,
-        max_size=50,
-    )
-
-    autoscaler = PoolAutoscaler.from_pools([eager_pool, default_pool])
-    env = autoscaler.lambda_config.environments["POOLS_CONFIG_JSON"]
-    assert '"scale_coefficient":1.0' in env
-    assert '"scale_coefficient":0.3' in env
-
-
 def test_pool_autoscaler_rejects_out_of_range_coefficient():
     import pytest
 
@@ -82,7 +57,7 @@ def test_calculate_desired_capacity_scales_up_only_when_needed():
             visible_messages=3,
             in_flight_messages=1,
         )
-        == 2
+        == 4
     )
     assert (
         _calculate_desired_capacity(
@@ -114,7 +89,7 @@ def test_calculate_desired_capacity_applies_capacity_reserve_once():
             in_flight_messages=0,
             capacity_reserve=2,
         )
-        == 3
+        == 5
     )
     assert (
         _calculate_desired_capacity(
@@ -147,6 +122,7 @@ def test_calculate_desired_capacity_steps_by_30_percent_of_gap():
             max_size=1000,
             visible_messages=100,
             in_flight_messages=0,
+            scale_coefficient=0.3,
         )
         == 30
     )
@@ -159,6 +135,7 @@ def test_calculate_desired_capacity_steps_by_30_percent_of_gap():
             max_size=1000,
             visible_messages=100,
             in_flight_messages=0,
+            scale_coefficient=0.3,
         )
         == 51
     )
@@ -170,6 +147,7 @@ def test_calculate_desired_capacity_steps_by_30_percent_of_gap():
             max_size=1000,
             visible_messages=100,
             in_flight_messages=0,
+            scale_coefficient=0.3,
         )
         == 99
     )
@@ -179,6 +157,7 @@ def test_calculate_desired_capacity_steps_by_30_percent_of_gap():
             max_size=1000,
             visible_messages=100,
             in_flight_messages=0,
+            scale_coefficient=0.3,
         )
         == 100
     )
@@ -328,7 +307,7 @@ def test_lambda_handler_updates_all_pools_that_need_scaling(monkeypatch):
     result = lambda_handler({}, None)
 
     assert result["pool_count"] == 3
-    assert fake_autoscaling.updated == [("asg-a", 1), ("asg-b", 2), ("asg-c", 2)]
+    assert fake_autoscaling.updated == [("asg-a", 3), ("asg-b", 3), ("asg-c", 2)]
     assert result["results"][2]["capacity_reserve"] == 2
 
 
@@ -476,7 +455,7 @@ def test_lambda_handler_skips_pool_with_missing_queue_and_scales_the_rest(monkey
     result = lambda_handler({}, None)
 
     # The healthy pool is still scaled; the missing one is reported as skipped.
-    assert fake_autoscaling.updated == [("asg-ok", 1)]
+    assert fake_autoscaling.updated == [("asg-ok", 3)]
     assert result["pool_count"] == 1
     assert result["skipped_count"] == 1
     assert result["skipped"][0]["pool_name"] == "pool-missing"

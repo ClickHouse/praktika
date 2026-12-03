@@ -938,3 +938,68 @@ def test_strip_jsonc_keeps_slashes_and_commas_inside_strings():
     raw = '{"a": "b//c", "list": ["x,]", "y"],}'
     data = json.loads(common._strip_jsonc(raw))
     assert data == {"a": "b//c", "list": ["x,]", "y"]}
+
+
+def test_poll_give_up_on_infra_error_acks_without_writing_final(monkeypatch):
+    """On give-up for a job that RAN (InfraOrchestrationError), the message is acked
+    and NO terminal final is written — the orchestrator's liveness timeout finalizes
+    the in-flight job (a job chain fail-stops its tail). No redeliver churn."""
+    events = []
+
+    class _SQS:
+        def get_queue_url(self, QueueName):
+            return {"QueueUrl": "queue-url"}
+
+        def get_queue_attributes(self, QueueUrl, AttributeNames):
+            return {"Attributes": {"VisibilityTimeout": "30"}}
+
+        def receive_message(self, **_kwargs):
+            events.append("receive")
+            if events.count("receive") == 1:
+                return {
+                    "Messages": [
+                        {
+                            "ReceiptHandle": "receipt",
+                            "Body": json.dumps({"type": "job_task", "job_name": "M"}),
+                            "Attributes": {"ApproximateReceiveCount": "3"},
+                        }
+                    ]
+                }
+            raise _Done()
+
+        def delete_message(self, **_kwargs):
+            events.append("delete")
+
+        def change_message_visibility(self, **_kwargs):
+            events.append("release")
+
+    sqs = _SQS()
+    monkeypatch.setitem(
+        sys.modules, "boto3", types.SimpleNamespace(client=lambda *_a, **_k: sqs)
+    )
+    monkeypatch.setattr(
+        controller, "_resolve_role_and_queue", lambda: (controller.ROLE_RUNNER, "queue")
+    )
+    monkeypatch.setattr(controller, "configure_logging", lambda *_a: _Log())
+    monkeypatch.setattr(controller, "_prepare_runner_for_task", lambda *_a: "")
+    monkeypatch.setattr(controller, "VisibilityHeartbeat", _NoopVisibilityHeartbeat)
+
+    def _wrote_final(*_a, **_k):
+        events.append("wrote_final")
+        return True
+
+    monkeypatch.setattr(controller, "_write_infra_failure_final", _wrote_final)
+    monkeypatch.setattr(
+        controller,
+        "handle_task",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            controller.InfraOrchestrationError("infra")
+        ),
+    )
+
+    with pytest.raises(_Done):
+        controller.poll()
+
+    assert "delete" in events  # acked
+    assert "wrote_final" not in events  # a job that ran is not finalized here
+    assert "release" not in events  # no redeliver churn on give-up
