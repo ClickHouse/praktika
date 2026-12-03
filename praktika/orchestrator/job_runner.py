@@ -876,32 +876,34 @@ def _write_infra_target(member_task):
         )
 
 
-def _write_infra_target_first_in_flight(s3, bucket, state_key, run_id, chain, fallback):
+def _write_infra_target_first_in_flight(s3, bucket, state_key, run_id, chain):
     """Infra target for an unreadable resume read: the first chain member the
-    orchestrator still has in flight (non-terminal). The unreadable member may be
-    already terminal (e.g. a SUCCESS predecessor) — overwriting its final is a no-op
-    (sweep_completions skips terminal jobs), so fail-stop wouldn't cascade. Falls
-    back to ``fallback`` when state is unreadable / all members terminal."""
+    orchestrator still has in flight (non-terminal). Never target an already-terminal
+    member (e.g. a SUCCESS predecessor) — overwriting its final is a no-op
+    (sweep_completions skips terminal jobs), so fail-stop wouldn't cascade.
+
+    When state.json is unreadable, or every member is terminal, write an EMPTY target:
+    the give-up then writes nothing (no terminal member corrupted), the message
+    redelivers (retrying once state is readable), and the tail resolves via liveness."""
     jobs = _load_state_jobs(s3, bucket, state_key)
-    if jobs is None:
-        # state.json itself is unreadable: there is no basis to pick a chain member,
-        # so use the caller-supplied fallback rather than defaulting every member's
-        # status to non-terminal (which would always match the first/head member).
-        _write_infra_target(fallback)
-        return
-    terminal = _DEP_SUCCESS_STATUSES | _DEP_FAIL_STATUSES
-    for m in chain:
-        if str(jobs.get(m, {}).get("status", "")).lower() not in terminal:
-            norm = _normalize_job_name_for_s3(m)
-            _write_infra_target(
-                {
+    target = {"final_state_s3_bucket": "", "final_state_s3_key": "", "job_name": ""}
+    if jobs is not None:
+        terminal = _DEP_SUCCESS_STATUSES | _DEP_FAIL_STATUSES
+        for m in chain:
+            if str(jobs.get(m, {}).get("status", "")).lower() not in terminal:
+                norm = _normalize_job_name_for_s3(m)
+                target = {
                     "final_state_s3_bucket": bucket,
                     "final_state_s3_key": f"runs/{run_id}/{norm}/final.json",
                     "job_name": m,
                 }
-            )
-            return
-    _write_infra_target(fallback)
+                break
+    if not target["final_state_s3_key"]:
+        print(
+            "Job chain: no in-flight member to finalize (state unreadable or all "
+            "terminal) — give-up writes nothing, tail resolves via liveness"
+        )
+    _write_infra_target(target)
 
 
 # Filename (in the shared ci/tmp) listing job chain members that ACTUALLY ran on
@@ -1102,7 +1104,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
             # terminal, e.g. a SUCCESS predecessor) so a controller give-up finalizes
             # a member the cascade acts on, not the entry.
             _write_infra_target_first_in_flight(
-                s3, bucket, state_key, run_id, full_chain, member_task
+                s3, bucket, state_key, run_id, full_chain
             )
             raise
         if done is not None:

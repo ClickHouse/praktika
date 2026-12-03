@@ -578,9 +578,10 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_infra_target_first_in_flight_skips_terminal_predecessor(monkeypatch, tmp_path):
-    """On an unreadable resume read the infra target is the first NON-terminal chain
-    member (not an already-SUCCESS predecessor, whose final overwrite is a no-op)."""
+def test_infra_target_first_in_flight(monkeypatch, tmp_path):
+    """State loaded → first NON-terminal member (skip the SUCCESS head). State
+    unreadable → empty target (give-up writes nothing; never corrupt a terminal
+    predecessor)."""
     import io
     import json as _json
 
@@ -588,6 +589,7 @@ def test_infra_target_first_in_flight_skips_terminal_predecessor(monkeypatch, tm
     from praktika.settings import Settings
 
     monkeypatch.setattr(Settings, "TEMP_DIR", str(tmp_path))
+    marker = tmp_path / "job_chain_infra_target.json"
     state = {
         "jobs": {
             "A": {"status": "success"},
@@ -596,22 +598,24 @@ def test_infra_target_first_in_flight_skips_terminal_predecessor(monkeypatch, tm
         }
     }
 
-    class _S3:
+    class _OkS3:
         def get_object(self, Bucket, Key):  # noqa: N803
             return {"Body": io.BytesIO(_json.dumps(state).encode())}
 
     job_runner._write_infra_target_first_in_flight(
-        _S3(),
-        "bkt",
-        "runs/r/state.json",
-        "r",
-        ["A", "B", "C"],
-        {
-            "final_state_s3_bucket": "bkt",
-            "final_state_s3_key": "runs/r/A/final.json",
-            "job_name": "A",
-        },
+        _OkS3(), "bkt", "runs/r/state.json", "r", ["A", "B", "C"]
     )
-    data = _json.loads((tmp_path / "job_chain_infra_target.json").read_text())
+    data = _json.loads(marker.read_text())
     assert data["job_name"] == "B"
     assert data["final_state_s3_key"] == "runs/r/B/final.json"
+
+    class _FailS3:
+        def get_object(self, Bucket, Key):  # noqa: N803
+            raise RuntimeError("s3 read down")
+
+    job_runner._write_infra_target_first_in_flight(
+        _FailS3(), "bkt", "runs/r/state.json", "r", ["A", "B", "C"]
+    )
+    data = _json.loads(marker.read_text())
+    assert data["final_state_s3_key"] == ""
+    assert data["job_name"] == ""
