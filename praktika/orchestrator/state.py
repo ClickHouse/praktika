@@ -1980,6 +1980,9 @@ class WorkflowState:
             # the lambda's rerun handlers and by _orchestrate_resume.
             "event_type": _event.get("type", ""),
             "head_ref": _event.get("head_ref", ""),
+            # Push branch head before the push, so a rerun that recomputes
+            # changed files can still diff `before..head_sha`.
+            "before": _event.get("before", ""),
             # workflow_dispatch inputs (GH_IGNITION) live in a separate per-job
             # file, not the serialized environment, so a resumed dispatch run must
             # re-carry them here or re-dispatched jobs would read defaults via
@@ -2743,6 +2746,9 @@ class WorkflowState:
             "head_repo": self._event.get("head_repo", ""),
             "pr_number": self._event.get("pr_number"),
             "head_sha": self._event.get("head_sha", ""),
+            # Push branch head before this push, so the job computing changed
+            # files can diff `before..head_sha` (a push may add several commits).
+            "before": self._event.get("before", ""),
             "snapshot_sha": snapshot_sha,
             "repo_snapshot_key": repo_snapshot_key,
             # Frozen out-of-repo CI config, read once by the controller and pinned

@@ -943,6 +943,9 @@ def _orchestrate_resume(event, gh_token=None, ci=True):
     # pull_request for runs that predate event_type being persisted.
     event = dict(event)
     event["type"] = event.get("event_type") or snap.get("event_type") or "pull_request"
+    # Restore the push `before` sha so a push rerun that recomputes changed
+    # files can diff `before..head_sha` (see state.py snapshot / per-job task).
+    event["before"] = event.get("before") or snap.get("before") or ""
     workflow_name = snap.get("workflow_name", "")
     workflow = next((wf for wf in _get_workflows() if wf.name == workflow_name), None)
     if workflow is None:
