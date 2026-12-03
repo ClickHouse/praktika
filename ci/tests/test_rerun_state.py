@@ -92,7 +92,6 @@ def _make_state(s3, statuses, always_run=()):
         js.rerun_count = 0
         js.run_attempt_started_at = 0.0
         js.rerun_is_entry = False
-        js.driver_lost = False
         js.cancel_reason = None
         js._workflow_state = state
         state.jobs[name] = js
@@ -956,3 +955,15 @@ def test_apply_rerun_elects_single_job_chain_entry_despite_count_skew():
     # Exactly one entry, and it is the earliest chain member.
     assert state.jobs["A"].rerun_is_entry is True
     assert state.jobs["B"].rerun_is_entry is False
+
+
+def test_get_ready_fail_stop_cascades_chain_members():
+    """Fail-stop: a chain predecessor is an ordinary cascading dep, so its blocking
+    failure cancels the rest of the chain (no ordering-only exception)."""
+    s3 = _FakeS3()
+    state = _make_state(
+        s3, {"A": JobStatus.FAILURE, "B": JobStatus.PENDING, "C": JobStatus.PENDING}
+    )
+    state.get_ready()
+    assert state.jobs["B"].status == JobStatus.CANCELLED
+    assert state.jobs["C"].status == JobStatus.CANCELLED

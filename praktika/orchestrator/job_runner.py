@@ -1110,21 +1110,14 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
             )
             continue
 
-        # An always_run member (e.g. Finish Workflow chained as the job chain tail)
-        # runs regardless of how the DAG ends — it is never blocked by a failed
-        # dep and never skipped, mirroring the orchestrator never cancelling it.
+        # always_run (Finish Workflow) runs whatever happened upstream.
         always_run = getattr(member, "always_run", False)
 
         deps = _dep_job_names(member, provider_map, all_job_names)
-        # Req #6: a member whose DATA dep (an earlier member) failed/was-skipped is
-        # blocked; the orchestrator cancels it via cascade, so we just skip it (and
-        # mark it so its own dependents skip too). Members not data-blocked run.
-        blocked_by = (deps & chain_set) & failed_or_skipped
-        if blocked_by and not always_run:
-            print(
-                f"Job chain: member [{member_name}] blocked by failed member(s) "
-                f"{sorted(blocked_by)} — skipping (orchestrator cancels it)"
-            )
+        # Fail-stop: once any earlier member failed, drop the rest (orchestrator
+        # cascade-cancels them too).
+        if failed_or_skipped and not always_run:
+            print(f"Job chain: member [{member_name}] dropped — chain already failed")
             failed_or_skipped.add(member_name)
             continue
 
@@ -1191,32 +1184,21 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
             member_task, workflow, member, gh_token=gh_token, local=False, timestamp=timestamp
         )
         overall_rc = max(overall_rc, rc)
-        # This member ran here, so its artifacts are on this runner's disk — let
-        # later members skip the S3 download for them (runner.py _pre_run).
+        # Member ran here → its artifacts are local; later members skip the S3
+        # download (runner.py _pre_run).
         _record_job_chain_ran(member_name)
-        # A member whose final.json never landed is NOT finalized to the
-        # orchestrator. Stop the chain (do not run later members behind an
-        # unfinalized member and race its finalization) AND exit INFRA_EXIT_CODE so
-        # the controller redelivers the entry task: a fresh driver resumes the
-        # finalized members, re-runs and republishes this one, and drives the tail
-        # under a single owner. Breaking alone would let handle_task ack the message,
-        # stranding the tail (its ordering-only successors get suppressed by kick()'s
-        # driver-dispatched check even though this driver has exited). 100 > 1 wins
-        # the max(), matching the orchestrator's 0 < 1 < INFRA_EXIT_CODE severity.
+        # final.json never landed → not finalized. Exit INFRA_EXIT_CODE so the
+        # controller redelivers the chain to a fresh driver (100 > 1 wins the max).
         if not final_published:
             print(
                 f"ERROR: job chain member [{member_name}] final state could not be "
-                f"published — stopping the chain and exiting INFRA_EXIT_CODE so the "
-                f"controller redelivers the chain to a fresh driver"
+                f"published — exiting INFRA_EXIT_CODE for redelivery"
             )
             _write_infra_target(member_task)
             overall_rc = max(overall_rc, INFRA_EXIT_CODE)
             break
-        # Only a BLOCKING failure blocks downstream members: a member whose Result
-        # sets do_not_block_pipeline_on_failure is success-equivalent to the
-        # orchestrator (get_ready), which makes its dependents ready — so we must
-        # not block-skip them. Match that here (an unreadable Result → treat as
-        # blocking, the safe default).
+        # Only a BLOCKING failure stops the chain; do_not_block_pipeline_on_failure
+        # is success-equivalent (unreadable Result → blocking, the safe default).
         if rc != 0 and _is_blocking_failure(member_name):
             failed_or_skipped.add(member_name)
         # Hand this member's environment.json off to the next member (WORKFLOW_CONFIG,

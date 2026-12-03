@@ -82,10 +82,9 @@ differ.
   `runs_on` queue. Members are marked QUEUED but **not** dispatched — the head's
   runner runs them; the existing completion/liveness sweeps then monitor each
   member via its own keys.
-- `get_ready` treats the sequential edge as **ordering-only**: a member waits for
-  its predecessor to be terminal but is cancelled only when a **data** dep
-  (`requires`/`run_after`) fails — so a member not data-blocked still runs after a
-  sibling's failure (`_job_chain_pred`).
+- `get_ready` treats the predecessor edge as an ordinary cascading dep (added by
+  `build_job_dag`): a member's blocking failure cancels the rest of the chain
+  (fail-stop). No chain-specific code.
 
 **Job runner** (`praktika/orchestrator/job_runner.py`)
 - The controller dispatches the entry task as usual; `run_job` detects a job chain and
@@ -93,12 +92,11 @@ differ.
   tail, in one invocation** (so the checkout and `ci/tmp` persist, nothing is
   cleaned). The entry is the head on the normal path, or a later member when the
   head was cache/filter-skipped (see `kick`). Per member it:
-  **resume-skips** members already finalized OK (infra redelivery resumes at the
-  first incomplete one, restoring that member's `environment`); **skips**
-  Config-Workflow cache/filter-`SKIPPED` members (their outputs are in S3);
-  **block-skips** members whose failed data-dep is an earlier member; **stalls** on
-  external deps; runs it (`_run_single`) and writes its `final.json`; hands its env
-  off to the next member.
+  **resume-skips** members already finalized (infra redelivery resumes at the first
+  incomplete one, restoring that member's `environment`); **skips** Config-Workflow
+  cache/filter-`SKIPPED` members (outputs are in S3); **drops** the rest once any
+  member fails (fail-stop); **stalls** on external deps; runs it (`_run_single`) and
+  writes its `final.json`; hands its env off to the next member.
 
 **Member check lifecycle.** A member runs back-to-back on the shared runner with
 no queue wait, so `kick` posts its check as **in_progress immediately** (skipping
@@ -107,9 +105,9 @@ share one runner). Internal status stays QUEUED so the pickup-timeout still guar
 a member the driver never reaches; a heartbeat then flips it to RUNNING normally.
 
 **Controller** (`bootstrap/src/praktika_controller/`)
-- Unchanged except heartbeats: `Heartbeat` follows a **pointer file** the job
+- Unchanged except heartbeats: `Heartbeat` follows the **heartbeat file** the job
   runner writes in `ci/tmp` naming the current member's heartbeat key, and beats
-  **immediately when the pointer flips to a new member** (short tick) so a member
+  **immediately when it names a new member** (short tick) so a member
   that finishes within one interval still gets a heartbeat under its own key. The
   controller stays the sole heartbeat writer, so member heartbeats keep
   `instance_id` and the SQS attempt — orchestrator liveness/retry works unchanged.
@@ -148,8 +146,8 @@ data dep.
 
 ### Failure & resume
 
-- A member's job failure cancels only its **dependents**; independent later
-  members still run (req: critical path keeps going where possible).
+- A member's blocking failure **stops the chain**: every later member is cancelled
+  (fail-stop). A `do_not_block_pipeline_on_failure` result is success-equivalent.
 - On infra loss mid-chain the entry SQS message is redelivered; the fresh runner
   resume-skips **any already-finalized member** (success *or* failure — never
   re-running one the orchestrator already finalized), restores its environment, and
@@ -159,14 +157,17 @@ data dep.
 - If the **head is cache/filter-skipped**, the orchestrator dispatches the first
   member that must run as the chain entry (`kick` dispatches a member only when no
   earlier member was dispatched).
-- A partial **re-run** resets the member (and failed downstream) to PENDING and
-  deletes its `final.json` (`_reset_job`); the original driver is gone. `kick`
-  dispatches the **earliest reset member** as a fresh entry (its chain predecessor
-  wasn't part of the re-run), and the runner resumes the chain from it —
-  resume-skipping the still-green members and re-running the reset ones.
+- A partial **re-run** is applied only once the whole chain is terminal (deferred
+  until then). It resets the member (and failed downstream) and deletes its
+  `final.json` (`_reset_job`); `kick` dispatches the **earliest reset member**
+  (`rerun_is_entry`) as a fresh entry and the runner resumes the chain from it.
 
 ## Limitations
 
+- **Fail-stop pipeline.** A member's blocking failure cancels the rest of the chain.
+  A chain is a pipeline, not a fan-out — put independent jobs in separate jobs.
+- **Re-run when idle.** A member is re-run only once its whole chain has finished;
+  the request is deferred until then.
 - **GitHub credentials are not isolated per member.** A job chain shares one process
   home and one `~/.config/gh` across its members, with no cleanup between
   `_run_single` calls. Once any member runs with `enable_gh_auth=True`,

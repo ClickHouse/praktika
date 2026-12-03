@@ -525,21 +525,9 @@ class JobState:
         # test selection pins its CIDB cutoff to the re-run; 0 on first attempt.
         # Persisted in the run snapshot so it survives an orchestrator restart.
         self.run_attempt_started_at = 0.0
-        # Job chain re-run ownership, set by apply_rerun for a reset member: True on
-        # the single member it elects as the chain ENTRY (the earliest reset member
-        # of its job chain), False on later reset members that the entry's driver
-        # covers. kick() reads this instead of inferring entry status from
-        # rerun_count ordering (which mis-elects a second entry when members enter a
-        # reset batch with different historical counts). Persisted in the snapshot so
-        # a mid-rerun orchestrator restart does not lose who drives the chain.
+        # Job chain re-run: True on the one reset member apply_rerun elects as the
+        # chain entry (the earliest); kick() dispatches it. Persisted in the snapshot.
         self.rerun_is_entry = False
-        # Job chain: set when this member finalized via an infra GIVE-UP (the
-        # controller wrote its terminal state and acked the sole SQS message, so no
-        # driver remains). kick() treats the next uncovered member as a fresh chain
-        # entry when its nearest non-skipped predecessor is driver_lost, so a new
-        # driver walks the orphaned tail instead of it stalling until the pickup
-        # timeout. Persisted so a mid-run restart keeps re-establishing the driver.
-        self.driver_lost = False
 
     @property
     def name(self):
@@ -736,35 +724,10 @@ class JobState:
                     for e in earlier
                     if e in ws.jobs
                 )
-                # A re-run resets a member (and its failed downstream) to PENDING and
-                # deletes its final.json (_reset_job); the original chain driver is
-                # already gone. apply_rerun elects exactly one reset member per job chain
-                # as the chain ENTRY (rerun_is_entry) — the earliest reset member,
-                # whose predecessor was NOT part of this re-run — to be dispatched as a
-                # fresh entry so a runner resumes the chain from it; later reset members
-                # are covered by that new driver and stay suppressed. We read that
-                # explicit flag rather than inferring entry status from rerun_count
-                # ordering, which mis-elects a second entry when members enter a reset
-                # batch with different historical counts (e.g. A=1, B=2 → B wrongly
-                # looks like an entry even though A's driver already covers it).
+                # A reset member elected as the chain entry (apply_rerun) is dispatched
+                # even though earlier members already ran; others stay suppressed.
                 is_rerun_entry = self.rerun_is_entry
-                # Orphaned tail: if the driver gave up mid-chain (its member finalized
-                # via infra give-up, which acked the sole SQS message with no
-                # redelivery), the nearest non-skipped predecessor carries driver_lost.
-                # No driver remains to run this member, so dispatch it as a fresh entry
-                # (a new runner then drives the rest of the tail). Walk back past
-                # SKIPPED members (cache/filter hits never had a driver here); the
-                # first real predecessor decides. A member the new entry's driver later
-                # covers sees that driver (QUEUED/RUNNING/SUCCESS, not driver_lost) as
-                # its nearest predecessor and stays suppressed.
-                driver_lost_above = False
-                for e in reversed(earlier):
-                    pj = ws.jobs.get(e)
-                    if pj is None or pj.status == JobStatus.SKIPPED:
-                        continue
-                    driver_lost_above = getattr(pj, "driver_lost", False)
-                    break
-                if driver_dispatched and not (is_rerun_entry or driver_lost_above):
+                if driver_dispatched and not is_rerun_entry:
                     # The chain driver runs this member back-to-back on the shared
                     # runner — there is no queue wait — so show it in_progress right
                     # away instead of flashing a misleading queued/pending check
@@ -800,9 +763,8 @@ class JobState:
                     )
                     return
                 # Chain entry: the head, the first member after a cache/filter-skipped
-                # head, the earliest member of a re-run, or the first uncovered member
-                # after a mid-chain driver give-up (driver_lost_above). Dispatch it on
-                # the effective pool; the runner drives the rest of the chain from here.
+                # head, or the earliest member of a re-run. Dispatch it on the
+                # effective pool; the runner drives the rest of the chain from here.
                 route_runs_on = ws.workflow.job_chain_effective_runs_on(head)
 
         target = (
@@ -1208,38 +1170,6 @@ class WorkflowState:
         for name, deps in job_deps.items():
             for dep in deps:
                 self._dependents[dep].add(name)
-
-        # Job chain: each member's predecessor in its chain, recorded ONLY as an
-        # *ordering-only* edge — get_ready waits for the predecessor to reach a
-        # terminal state but does NOT cascade-cancel on its failure, so a later
-        # member not blocked by a *data* dep still runs (req #6). If the member
-        # ALSO explicitly depends on its predecessor (requires / run_after, incl.
-        # via an artifact the predecessor provides), that is a real data dep and is
-        # left to normal handling (wait for SUCCESS + cascade), so we do NOT record
-        # it here. See docs/job-chains.md.
-        _artifact_provider = {}
-        for job in workflow.jobs:
-            for _art in getattr(job, "provides", None) or []:
-                _artifact_provider[_art] = job.name
-        _all_job_names = {job.name for job in workflow.jobs}
-
-        def _explicit_data_deps(job):
-            names = set()
-            for req in getattr(job, "requires", None) or []:
-                if req in _artifact_provider:
-                    names.add(_artifact_provider[req])
-                elif req in _all_job_names:
-                    names.add(req)
-            for ra in getattr(job, "run_after", None) or []:
-                if ra in _all_job_names:
-                    names.add(ra)
-            return names
-
-        self._job_chain_pred = {}
-        for job in workflow.jobs:
-            pred = getattr(job, "attached_to", "")
-            if pred and pred not in _explicit_data_deps(job):
-                self._job_chain_pred[job.name] = pred
 
     @property
     def can_post_checks(self):
@@ -2078,7 +2008,6 @@ class WorkflowState:
                     "rerun_count": js.rerun_count,
                     "run_attempt_started_at": js.run_attempt_started_at,
                     "rerun_is_entry": js.rerun_is_entry,
-                    "driver_lost": js.driver_lost,
                 }
                 for name, js in self.jobs.items()
             },
@@ -2173,7 +2102,6 @@ class WorkflowState:
             js.rerun_count = rec.get("rerun_count", 0) or 0
             js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
             js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
-            js.driver_lost = bool(rec.get("driver_lost", False))
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -2239,33 +2167,20 @@ class WorkflowState:
                 ):
                     to_reset.add(dep)
                     frontier.append(dep)
-        # Job chain safety: a re-run must not dispatch a fresh chain driver for a reset
-        # member while the ORIGINAL driver is still walking the same job chain. The
-        # driver is active as long as some member is in flight (QUEUED/RUNNING) and is
-        # NOT itself being reset. Dispatching now (see kick()'s is_rerun_entry) would
-        # let the new driver reach that in-flight member — whose final.json is not
-        # present yet — and run it a second time, duplicating side effects and racing
-        # final-state writes. Defer every reset in such a job chain and return it as
-        # `failed` so sweep_rerun retries once the driver has left the chain (all
-        # members terminal). The defer condition is transient, so it resolves itself.
+        # A member is re-run only once its whole job chain is idle: defer the reset
+        # while any member is still non-terminal (return it as `failed` so sweep_rerun
+        # retries). Avoids a second driver racing the one still walking the chain.
         deferred = set()
         for head in {self.workflow.job_chain_head_name(n) for n in to_reset}:
             chain = self.workflow.get_job_chain(head)
             if len(chain) <= 1:
                 continue  # not a job chain
-            driver_active = any(
-                m in self.jobs
-                and m not in to_reset
-                and self.jobs[m].status in (JobStatus.QUEUED, JobStatus.RUNNING)
-                for m in chain
-            )
-            if driver_active:
+            if any(
+                m in self.jobs and self.jobs[m].status not in _TERMINAL for m in chain
+            ):
                 deferred |= {m for m in chain if m in to_reset}
         if deferred:
-            print(
-                f"[RERUN] deferring {sorted(deferred)}: original job chain driver still "
-                f"walking the chain — will retry once it leaves (all members terminal)"
-            )
+            print(f"[RERUN] deferring {sorted(deferred)}: job chain still running")
             to_reset -= deferred
         # One timestamp for the whole re-run batch so all jobs reset together
         # agree on the test-selection cutoff (mirrors GitHub Actions, where every
@@ -2274,12 +2189,8 @@ class WorkflowState:
         reset_ok = {
             name for name in to_reset if self._reset_job(name, attempt_started_at)
         }
-        # Elect the chain ENTRY among the members actually reset this batch: exactly
-        # one per job chain, the earliest in chain order. kick() dispatches only that
-        # member as a fresh entry; the rest are driven by it. This replaces inferring
-        # entry status from rerun_count ordering (which mis-elects a second entry when
-        # members enter the batch with different historical counts). _reset_job
-        # already defaulted the flag to False, so non-entry members need no clear.
+        # Elect one entry per job chain (earliest reset member); kick() dispatches it,
+        # the rest are driven by it. _reset_job defaulted the flag to False.
         for head in {self.workflow.job_chain_head_name(n) for n in reset_ok}:
             chain = self.workflow.get_job_chain(head)
             if len(chain) <= 1:
@@ -2340,8 +2251,6 @@ class WorkflowState:
         # job chain among the members it reset (see below); clearing it here means a
         # member demoted out of entry on a later re-run does not keep a stale True.
         js.rerun_is_entry = False
-        # A re-run gets a fresh driver, so clear any give-up marker from a prior run.
-        js.driver_lost = False
         # Post a NEW check run for the re-run instead of reusing the old one.
         # GitHub does NOT allow un-completing a check: PATCHing a completed check
         # back to queued/in_progress is silently ignored (status stays
@@ -2613,13 +2522,6 @@ class WorkflowState:
                         f"  [warn] could not render Result for {js.name!r}: "
                         f"{type(e).__name__}: {e}"
                     )
-            # An infra give-up final (the controller exhausted redelivery and wrote
-            # this member's terminal state, then acked the sole SQS message) means no
-            # driver remains to walk the rest of the job chain. Flag it so kick()
-            # dispatches the next uncovered member as a fresh chain entry (see kick()'s
-            # driver_lost_above). Harmless for non-chain jobs (no successors read it).
-            if payload.get("infra_error"):
-                js.driver_lost = True
             js.finish(
                 success=(rc == 0),
                 output=output,
@@ -3007,39 +2909,24 @@ class WorkflowState:
                         js.status = JobStatus.READY
                         ready.append(js)
                 continue
-            # Job chain ordering edge: the chain predecessor gates *order* only (the
-            # runner reaches this member after it finishes, whatever the outcome),
-            # it does NOT cascade. Split it out of the cascade/readiness checks so a
-            # failed predecessor can't cancel a member that no *data* dep blocks
-            # (req #6); it is still required to be terminal before the member runs.
-            pred_name = getattr(self, "_job_chain_pred", {}).get(name)
-            data_deps = [d for d in deps if d.name != pred_name]
-            pred_js = self.jobs[pred_name] if pred_name else None
-            # A dep that FAILED but is non_blocking
-            # (do_not_block_pipeline_on_failure) counts as success-equivalent
-            # for dependency resolution: its failure is advisory, so it must
-            # neither cancel dependents nor hold them back.
+            # A dep that FAILED but is non_blocking (do_not_block_pipeline_on_failure)
+            # counts as success-equivalent for dependency resolution: its failure is
+            # advisory, so it must neither cancel dependents nor hold them back. A job
+            # chain predecessor is an ordinary (cascading) dep: a member's blocking
+            # failure cancels the rest of its chain (fail-stop pipeline).
             if any(
                 d.status == JobStatus.FAILURE and not getattr(d, "non_blocking", False)
-                for d in data_deps
+                for d in deps
             ):
                 js.cancel(reason="upstream failed")
                 continue
-            if any(d.status == JobStatus.CANCELLED for d in data_deps):
+            if any(d.status == JobStatus.CANCELLED for d in deps):
                 js.cancel(reason="upstream cancelled")
                 continue
-            if (
-                all(
-                    d.status in (JobStatus.SUCCESS, JobStatus.SKIPPED)
-                    or (
-                        d.status == JobStatus.FAILURE
-                        and getattr(d, "non_blocking", False)
-                    )
-                    for d in data_deps
-                )
-                # The job chain predecessor only needs to be terminal (any outcome);
-                # the runner has moved past it on the shared runner.
-                and (pred_js is None or pred_js.status in _TERMINAL)
+            if all(
+                d.status in (JobStatus.SUCCESS, JobStatus.SKIPPED)
+                or (d.status == JobStatus.FAILURE and getattr(d, "non_blocking", False))
+                for d in deps
             ):
                 js.status = JobStatus.READY
                 ready.append(js)
