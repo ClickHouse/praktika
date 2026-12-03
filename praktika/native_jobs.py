@@ -205,6 +205,8 @@ def _build_dockers(workflow, job_name):
                     add_latest=workflow.set_latest_for_docker_merged_manifest,
                 )
             )
+            if not results[-1].is_ok():
+                break
 
     return Result.create_from(results=results, info=job_info)
 
@@ -866,7 +868,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             )
         )
 
-    if results[-1].is_ok() and Settings.ENABLE_SUBMODULE_CACHE:
+    if results[-1].is_ok() and workflow.enable_cache and Settings.ENABLE_SUBMODULE_CACHE:
         result = _prepare_submodule_cache(workflow, workflow_config)
         if result is not None:
             results.append(result)
