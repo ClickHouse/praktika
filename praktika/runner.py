@@ -469,12 +469,18 @@ class Runner:
                     assert not isinstance(
                         artifact.path, (tuple, list)
                     ), "Not yes supported for compressed artifacts"
-                    artifact.path = f"{Path(artifact.path).name}.zst"
-
-                if isinstance(artifact.path, (tuple, list)):
-                    artifact_paths = artifact.path
+                    # Do not mutate the shared Artifact.Config.path: multiple chain
+                    # members/jobs can consume the same artifact object, and mutating
+                    # it again would append ".zst" a second time (double suffix,
+                    # wrong S3 key).
+                    download_path = f"{Path(artifact.path).name}.zst"
                 else:
-                    artifact_paths = [artifact.path]
+                    download_path = artifact.path
+
+                if isinstance(download_path, (tuple, list)):
+                    artifact_paths = download_path
+                else:
+                    artifact_paths = [download_path]
 
                 for artifact_path in artifact_paths:
                     if "*" in artifact_path:

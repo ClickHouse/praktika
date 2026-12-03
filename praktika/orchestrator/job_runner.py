@@ -780,12 +780,14 @@ def _write_terminal_failure(s3, member_task, info):
 
 
 def _load_state_jobs(s3, bucket, key):
-    """Return the ``jobs`` map from runs/<run_id>/state.json, or {} if unreadable."""
+    """Return the ``jobs`` map from runs/<run_id>/state.json, or None if the read/parse
+    failed (state unreadable). Returns {} (not None) when the state is readable but has
+    no jobs map, so genuine read failures stay distinguishable from "no jobs"."""
     try:
         obj = s3.get_object(Bucket=bucket, Key=key)
         return (json.loads(obj["Body"].read()) or {}).get("jobs", {}) or {}
     except Exception:
-        return {}
+        return None
 
 
 def _config_skipped_names(carried_env):
@@ -881,6 +883,12 @@ def _write_infra_target_first_in_flight(s3, bucket, state_key, run_id, chain, fa
     (sweep_completions skips terminal jobs), so fail-stop wouldn't cascade. Falls
     back to ``fallback`` when state is unreadable / all members terminal."""
     jobs = _load_state_jobs(s3, bucket, state_key)
+    if jobs is None:
+        # state.json itself is unreadable: there is no basis to pick a chain member,
+        # so use the caller-supplied fallback rather than defaulting every member's
+        # status to non-terminal (which would always match the first/head member).
+        _write_infra_target(fallback)
+        return
     terminal = _DEP_SUCCESS_STATUSES | _DEP_FAIL_STATUSES
     for m in chain:
         if str(jobs.get(m, {}).get("status", "")).lower() not in terminal:
@@ -971,7 +979,7 @@ def _wait_external_deps(
     # is a cost (not rate-limit) lever even with many heads stalling at once.
     poll_interval = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
     while True:
-        jobs = _load_state_jobs(s3, bucket, state_key)
+        jobs = _load_state_jobs(s3, bucket, state_key) or {}
         pending = []
         for dep in external_deps:
             info = jobs.get(dep) or {}
@@ -1121,7 +1129,7 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
         #     Workflow — possibly the job chain entry — finishes, with no orchestrator
         #     lag); and
         #   - state.json reloaded each iteration (skips the orchestrator has applied).
-        state_jobs = _load_state_jobs(s3, bucket, state_key)
+        state_jobs = _load_state_jobs(s3, bucket, state_key) or {}
         config_skipped = _config_skipped_names(carried_env)
         if (
             member_name in config_skipped
