@@ -1166,13 +1166,9 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
                 continue
             _write_heartbeat_file(member_task["heartbeat_s3_key"], phase="running_job")
 
-        # Rerun metadata is PER-member: `dict(task)` cloned the entry's rerun_count /
-        # run_attempt_started_at, but a rerun cascade can reset members with different
-        # prior counts (e.g. A rerun twice, B once → 3 and 2). Take each non-entry
-        # member's authoritative values from state.json so _build_ci_environment
-        # exposes the right RUN_ATTEMPT / RUN_ATTEMPT_STARTED_AT (rerun test selection,
-        # CIDB attribution) and the member's final.json records its own count. The
-        # entry keeps the values it was dispatched with.
+        # Rerun metadata is per-member: `dict(task)` cloned the entry's, but counts
+        # can differ across a rerun cascade. Take each non-entry member's own values
+        # from state.json so RUN_ATTEMPT and its final.json count are right.
         if not is_entry:
             member_state = state_jobs.get(member_name) or {}
             member_task["rerun_count"] = int(member_state.get("rerun_count") or 0)
