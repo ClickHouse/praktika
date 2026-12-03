@@ -850,10 +850,8 @@ def _clear_heartbeat_file():
 
 
 def _write_infra_target(member_task):
-    """Record the member whose terminal state could not be published/read before a
-    job chain infra-abort, so the controller's give-up terminal write targets THIS
-    member's final.json instead of the dispatched entry's. Written to local disk
-    (which still works when the abort is an S3-write outage). Best-effort."""
+    """Record the member the controller's give-up should finalize (its final.json),
+    instead of the dispatched entry's. Local disk, best-effort."""
     from ..settings import Settings
 
     try:
@@ -874,6 +872,28 @@ def _write_infra_target(member_task):
             f"  [warn] could not write job chain infra target: "
             f"{type(e).__name__}: {e}"
         )
+
+
+def _write_infra_target_first_in_flight(s3, bucket, state_key, run_id, chain, fallback):
+    """Infra target for an unreadable resume read: the first chain member the
+    orchestrator still has in flight (non-terminal). The unreadable member may be
+    already terminal (e.g. a SUCCESS predecessor) — overwriting its final is a no-op
+    (sweep_completions skips terminal jobs), so fail-stop wouldn't cascade. Falls
+    back to ``fallback`` when state is unreadable / all members terminal."""
+    jobs = _load_state_jobs(s3, bucket, state_key)
+    terminal = _DEP_SUCCESS_STATUSES | _DEP_FAIL_STATUSES
+    for m in chain:
+        if str(jobs.get(m, {}).get("status", "")).lower() not in terminal:
+            norm = _normalize_job_name_for_s3(m)
+            _write_infra_target(
+                {
+                    "final_state_s3_bucket": bucket,
+                    "final_state_s3_key": f"runs/{run_id}/{norm}/final.json",
+                    "job_name": m,
+                }
+            )
+            return
+    _write_infra_target(fallback)
 
 
 # Filename (in the shared ci/tmp) listing job chain members that ACTUALLY ran on
@@ -1070,9 +1090,12 @@ def _run_job_chain(task, workflow, start_name, gh_token=None, timestamp=False):
         try:
             done = _load_final(s3, bucket, member_task["final_state_s3_key"])
         except JobChainInfraError:
-            # Could not read this member's terminal state -> abort. Record it as the
-            # infra target so a controller give-up finalizes THIS member, not the entry.
-            _write_infra_target(member_task)
+            # Abort: target the first still-in-flight member (this one may already be
+            # terminal, e.g. a SUCCESS predecessor) so a controller give-up finalizes
+            # a member the cascade acts on, not the entry.
+            _write_infra_target_first_in_flight(
+                s3, bucket, state_key, run_id, full_chain, member_task
+            )
             raise
         if done is not None:
             env = done.get("environment")

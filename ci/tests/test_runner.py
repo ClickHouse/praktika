@@ -576,3 +576,42 @@ def test_write_infra_target_records_member_coordinates(monkeypatch, tmp_path):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_infra_target_first_in_flight_skips_terminal_predecessor(monkeypatch, tmp_path):
+    """On an unreadable resume read the infra target is the first NON-terminal chain
+    member (not an already-SUCCESS predecessor, whose final overwrite is a no-op)."""
+    import io
+    import json as _json
+
+    from praktika.orchestrator import job_runner
+    from praktika.settings import Settings
+
+    monkeypatch.setattr(Settings, "TEMP_DIR", str(tmp_path))
+    state = {
+        "jobs": {
+            "A": {"status": "success"},
+            "B": {"status": "running"},
+            "C": {"status": "pending"},
+        }
+    }
+
+    class _S3:
+        def get_object(self, Bucket, Key):  # noqa: N803
+            return {"Body": io.BytesIO(_json.dumps(state).encode())}
+
+    job_runner._write_infra_target_first_in_flight(
+        _S3(),
+        "bkt",
+        "runs/r/state.json",
+        "r",
+        ["A", "B", "C"],
+        {
+            "final_state_s3_bucket": "bkt",
+            "final_state_s3_key": "runs/r/A/final.json",
+            "job_name": "A",
+        },
+    )
+    data = _json.loads((tmp_path / "job_chain_infra_target.json").read_text())
+    assert data["job_name"] == "B"
+    assert data["final_state_s3_key"] == "runs/r/B/final.json"
