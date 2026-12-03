@@ -1,4 +1,5 @@
 import math
+import re
 from pathlib import Path
 
 from . import Job, Workflow
@@ -457,6 +458,16 @@ class PullRequestPushYamlGen:
         job_items = []
         for job in self.workflow_config.jobs:
             job_name_normalized = Utils.normalize_string(job.name)
+            # GitHub Actions job IDs must match ^[A-Za-z_][A-Za-z0-9_-]*$ and be
+            # shorter than 100 chars; an invalid id is only rejected by GitHub at
+            # push time, so catch it here with a message pointing at the job name.
+            assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", job_name_normalized) and (
+                len(job_name_normalized) < 100
+            ), (
+                f"Job name [{job.name}] normalizes to an invalid GitHub Actions "
+                f"id [{job_name_normalized}] (allowed: letters, digits, '_', '-'; "
+                "must start with a letter or '_'; < 100 chars)"
+            )
             needs = ", ".join(
                 sorted(map(Utils.normalize_string, _all_needs(job.name)))
             )
