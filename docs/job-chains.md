@@ -151,9 +151,12 @@ data dep.
 - On infra loss mid-chain the entry SQS message is redelivered; the fresh runner
   resume-skips **any already-finalized member** (success *or* failure — never
   re-running one the orchestrator already finalized), restores its environment, and
-  resumes at the first incomplete one via the normal attempt-bump retry path. An
-  already-finalized **blocking** failure is re-recorded so its dependents stay
-  block-skipped, matching the orchestrator's cascade.
+  resumes at the first incomplete one. An already-finalized **blocking** failure is
+  re-recorded so its dependents stay block-skipped.
+- If a member can't publish/read its final state, the runner exits `INFRA_EXIT_CODE`
+  and the controller redelivers. After the retry budget it **acks and gives up**;
+  the orchestrator's liveness timeout then finalizes the in-flight member and
+  fail-stop cancels the tail. No extra bookkeeping — resources are never stranded.
 - If the **head is cache/filter-skipped**, the orchestrator dispatches the first
   member that must run as the chain entry (`kick` dispatches a member only when no
   earlier member was dispatched).

@@ -110,16 +110,7 @@ def _release_resume_lock(s3, bucket, run_id, log):
 
 class InfraOrchestrationError(RuntimeError):
     """Raised when the orchestrator/job subprocess exits with INFRA_EXIT_CODE, so
-    the poll loop releases the message and replaces the instance for a retry.
-
-    ``target`` optionally carries the final-state coordinates of the specific job
-    chain member that could not be published/read (``final_state_s3_bucket``,
-    ``final_state_s3_key``, ``job_name``), so a give-up terminal write targets that
-    member instead of the dispatched entry task."""
-
-    def __init__(self, *args, target=None):
-        super().__init__(*args)
-        self.target = target
+    the poll loop releases the message and replaces the instance for a retry."""
 
 
 def _instance_runtime_tags() -> tuple[str, str]:
@@ -380,24 +371,6 @@ def _s3_key_exists(s3, bucket: str, key: str, log) -> bool:
             e,
         )
         return False
-
-
-def _read_job_chain_infra_target(clone_dir: str, log):
-    """Read the job chain infra-target file (final-state coordinates of the member
-    the runner could not publish/read) from the clone's ci/tmp. Returns a dict with
-    final_state_s3_bucket / final_state_s3_key / job_name, or None if absent/invalid.
-    Must match job_runner._INFRA_TARGET_FILE."""
-    path = os.path.join(clone_dir, "ci", "tmp", "job_chain_infra_target.json")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and data.get("final_state_s3_key"):
-            return data
-    except FileNotFoundError:
-        pass
-    except Exception as e:  # noqa: BLE001
-        log.warning("Could not read job chain infra target: %s: %s", type(e).__name__, e)
-    return None
 
 
 def _write_infra_failure_final(task, exc: Exception, log) -> bool:
@@ -966,23 +939,16 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
         if rc != 0 and stderr_output:
             log.error(stderr_output.rstrip())
 
-        # An infra failure (e.g. the job ran but its final.json could not be
-        # published to S3) is retryable on a fresh attempt: raise so the poll loop
-        # releases the message for redelivery (and, after INFRA_FAILURE_MAX_RECEIVES,
-        # writes a terminal infra-failure final state). Distinct from an ordinary red
-        # build (rc=1), which is a real result the orchestrator consumes. Mirrors the
-        # orchestrator (workflow) path above. For a job chain this re-drives the whole
-        # chain: finalized members resume, the unpublished one re-runs/republishes.
+        # An infra failure (the job ran but couldn't publish/read its final state) is
+        # retryable: raise so the poll loop redelivers. On give-up (no more retries)
+        # the message is acked and the orchestrator's liveness timeout finalizes the
+        # in-flight job (a job chain fail-stops the tail). Distinct from an ordinary
+        # red build (rc=1), which is a real result the orchestrator consumes.
         if rc == INFRA_EXIT_CODE:
-            # A job chain may have aborted on a LATER member whose terminal state
-            # could not be published/read; the runner recorded that member's
-            # coordinates in the clone's ci/tmp. Carry them so a give-up terminal
-            # write finalizes that member, not the dispatched entry.
             raise InfraOrchestrationError(
                 f"job infra failure (rc={INFRA_EXIT_CODE}) for {job_name!r} on "
                 f"attempt {receive_count}: "
-                f"{stderr_output.strip()[:300] if stderr_output else ''}",
-                target=_read_job_chain_infra_target(clone_dir, log),
+                f"{stderr_output.strip()[:300] if stderr_output else ''}"
             )
 
         return {
@@ -1276,20 +1242,30 @@ def poll():
                 isinstance(payload, dict)
                 and payload.get("type") == "job_task"
                 and give_up
-                # A job chain abort carries the unpublished member's coordinates
-                # (InfraOrchestrationError.target); overlay them so the terminal
-                # write finalizes that member, not the dispatched entry task.
-                and _write_infra_failure_final(
-                    {**payload, **(getattr(exc, "target", None) or {})}, exc, log
-                )
             ):
-                try:
-                    sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
-                    log.info("DONE: message deleted after infra failure final state")
-                except Exception:
-                    log.exception(
-                        "Failed to delete message after infra failure final state"
-                    )
+                # Retry budget exhausted. If the job RAN but couldn't finalize
+                # (InfraOrchestrationError), just ack — the orchestrator's liveness
+                # timeout finalizes the in-flight job and a job chain fail-stops its
+                # tail. We don't write a terminal final (it could overwrite an
+                # already-finalized member). For an infra failure BEFORE the job ran,
+                # write its terminal state promptly (no existing final to clobber).
+                acked = isinstance(
+                    exc, InfraOrchestrationError
+                ) or _write_infra_failure_final(payload, exc, log)
+                if acked:
+                    try:
+                        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+                        log.info("DONE: give-up; acked, liveness finalizes it")
+                    except Exception:
+                        log.exception("Failed to delete message on give-up")
+                else:
+                    try:
+                        sqs.change_message_visibility(
+                            QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0
+                        )
+                    except Exception:
+                        log.exception("Failed to release failed message for retry")
+                    log.info("DONE: message left for retry")
             else:
                 try:
                     sqs.change_message_visibility(

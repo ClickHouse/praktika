@@ -940,38 +940,11 @@ def test_strip_jsonc_keeps_slashes_and_commas_inside_strings():
     assert data == {"a": "b//c", "list": ["x,]", "y"]}
 
 
-def test_read_job_chain_infra_target(tmp_path):
-    """Reads the member coordinates the runner dropped in the clone's ci/tmp;
-    missing file or a payload without a final key -> None."""
-    ci_tmp = tmp_path / "ci" / "tmp"
-    ci_tmp.mkdir(parents=True)
-    log = _Log()
-
-    assert controller._read_job_chain_infra_target(str(tmp_path), log) is None
-
-    (ci_tmp / "job_chain_infra_target.json").write_text(
-        json.dumps(
-            {
-                "final_state_s3_bucket": "b",
-                "final_state_s3_key": "runs/1/Member/final.json",
-                "job_name": "Member",
-            }
-        )
-    )
-    got = controller._read_job_chain_infra_target(str(tmp_path), log)
-    assert got["final_state_s3_key"] == "runs/1/Member/final.json"
-    assert got["job_name"] == "Member"
-
-    (ci_tmp / "job_chain_infra_target.json").write_text(json.dumps({"x": 1}))
-    assert controller._read_job_chain_infra_target(str(tmp_path), log) is None
-
-
-def test_poll_give_up_targets_job_chain_member_coordinates(monkeypatch):
-    """On give-up for a job chain, the terminal write targets the unpublished
-    MEMBER's coordinates (carried on InfraOrchestrationError.target), not the
-    dispatched entry task's."""
+def test_poll_give_up_on_infra_error_acks_without_writing_final(monkeypatch):
+    """On give-up for a job that RAN (InfraOrchestrationError), the message is acked
+    and NO terminal final is written — the orchestrator's liveness timeout finalizes
+    the in-flight job (a job chain fail-stops its tail). No redeliver churn."""
     events = []
-    captured = {}
 
     class _SQS:
         def get_queue_url(self, QueueName):
@@ -987,14 +960,7 @@ def test_poll_give_up_targets_job_chain_member_coordinates(monkeypatch):
                     "Messages": [
                         {
                             "ReceiptHandle": "receipt",
-                            "Body": json.dumps(
-                                {
-                                    "type": "job_task",
-                                    "job_name": "Entry",
-                                    "final_state_s3_bucket": "bucket",
-                                    "final_state_s3_key": "runs/1/Entry/final.json",
-                                }
-                            ),
+                            "Body": json.dumps({"type": "job_task", "job_name": "M"}),
                             "Attributes": {"ApproximateReceiveCount": "3"},
                         }
                     ]
@@ -1003,6 +969,9 @@ def test_poll_give_up_targets_job_chain_member_coordinates(monkeypatch):
 
         def delete_message(self, **_kwargs):
             events.append("delete")
+
+        def change_message_visibility(self, **_kwargs):
+            events.append("release")
 
     sqs = _SQS()
     monkeypatch.setitem(
@@ -1015,26 +984,22 @@ def test_poll_give_up_targets_job_chain_member_coordinates(monkeypatch):
     monkeypatch.setattr(controller, "_prepare_runner_for_task", lambda *_a: "")
     monkeypatch.setattr(controller, "VisibilityHeartbeat", _NoopVisibilityHeartbeat)
 
-    def _capture(task, exc, log):
-        captured["task"] = task
+    def _wrote_final(*_a, **_k):
+        events.append("wrote_final")
         return True
 
-    monkeypatch.setattr(controller, "_write_infra_failure_final", _capture)
-
-    target = {
-        "final_state_s3_bucket": "bucket",
-        "final_state_s3_key": "runs/1/Member/final.json",
-        "job_name": "Member",
-    }
-
-    def _raise(*_a, **_k):
-        raise controller.InfraOrchestrationError("infra", target=target)
-
-    monkeypatch.setattr(controller, "handle_task", _raise)
+    monkeypatch.setattr(controller, "_write_infra_failure_final", _wrote_final)
+    monkeypatch.setattr(
+        controller,
+        "handle_task",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            controller.InfraOrchestrationError("infra")
+        ),
+    )
 
     with pytest.raises(_Done):
         controller.poll()
 
-    assert "delete" in events
-    assert captured["task"]["final_state_s3_key"] == "runs/1/Member/final.json"
-    assert captured["task"]["job_name"] == "Member"
+    assert "delete" in events  # acked
+    assert "wrote_final" not in events  # a job that ran is not finalized here
+    assert "release" not in events  # no redeliver churn on give-up
