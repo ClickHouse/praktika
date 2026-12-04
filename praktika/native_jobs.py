@@ -889,7 +889,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             commit_authors = set()
             try:
                 commits_emails = Shell.get_output(
-                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{end_ref}",
+                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{env.SHA}",
                     verbose=True,
                 ).strip()
 
