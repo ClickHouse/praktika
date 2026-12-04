@@ -65,7 +65,7 @@ class HostMetricsCollector:
     _VMSTAT = "/proc/vmstat"
 
     # Utilization label thresholds (see classify). Percentages unless noted.
-    _UNDER_MEM_PCT = 40.0  # peak RAM below this -> RAM over-provisioned
+    _UNDER_MEM_PCT = 30.0  # peak RAM below this -> RAM over-provisioned
     _UNDER_MEM_MIN_GB_PER_CPU = 2.0  # only flag under-utilized RAM on RAM-heavy
     # VMs (more than this many GB per vCPU, i.e. cpu:mem steeper than 1:2) - a
     # balanced/CPU-heavy VM can't shed RAM without also shedding cores

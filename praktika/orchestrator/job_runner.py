@@ -303,6 +303,7 @@ def _build_ci_environment(task, job_name=None, job=None, local_run=False):
             PR_LABELS=task.get("labels", []),
             COMMIT_AUTHORS=commit_authors,
             LINKED_PR_NUMBER=linked_pr_number,
+            PUSH_BEFORE_SHA=task.get("before", ""),
             # TODO: runner.py reads commit_authors via info.get_kv_data("commit_authors")
             # instead of directly from env.COMMIT_AUTHORS — fix that in runner.py so
             # JOB_KV_DATA doesn't need to mirror COMMIT_AUTHORS.

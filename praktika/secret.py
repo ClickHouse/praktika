@@ -4,6 +4,16 @@ import os
 from typing import List, Union
 
 
+class SecretFetchFailed(RuntimeError):
+    """The request for a secret's value did not complete, so the value is unknown. A
+    caller that can run without the secret may treat this as a transient lapse."""
+
+
+class SecretMisconfigured(RuntimeError):
+    """A secret's value is absent, empty or unusable: the request reached the store and
+    was answered, so retrying or tolerating it would hide a real misconfiguration."""
+
+
 class Secret:
 
     class Type:
@@ -67,26 +77,42 @@ class Secret:
                 assert False, f"Not supported secret type, secret [{self}]"
 
         def get_aws_ssm_parameter(self):
-            client = self._boto3_client("ssm")
-            res = client.get_parameter(
-                Name=self.name,
-                WithDecryption=True,
-            )
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            try:
+                # Client creation fetches credentials, an infra failure; a missing region is a config error (`RuntimeError`), kept fatal.
+                client = self._boto3_client("ssm")
+                res = client.get_parameter(
+                    Name=self.name,
+                    WithDecryption=True,
+                )
+            except (BotoCoreError, ClientError) as e:
+                raise SecretFetchFailed(
+                    f"Failed to fetch parameter [{self.name}]: {e}"
+                ) from e
             value = res.get("Parameter", {}).get("Value", "")
             if not value:
-                raise RuntimeError(f"Empty value for parameter [{self.name}]")
+                raise SecretMisconfigured(f"Empty value for parameter [{self.name}]")
             return value
 
         def get_aws_ssm_parameters(self):
             """
             Request multiple parameters at once to avoid rate limiting
             """
+            from botocore.exceptions import BotoCoreError, ClientError
+
             assert isinstance(self.name, list)
-            client = self._boto3_client("ssm")
-            res = client.get_parameters(
-                Names=self.name,
-                WithDecryption=True,
-            )
+            try:
+                # Client creation fetches credentials, an infra failure; a missing region is a config error (`RuntimeError`), kept fatal.
+                client = self._boto3_client("ssm")
+                res = client.get_parameters(
+                    Names=self.name,
+                    WithDecryption=True,
+                )
+            except (BotoCoreError, ClientError) as e:
+                raise SecretFetchFailed(
+                    f"Failed to fetch parameters {self.name}: {e}"
+                ) from e
             name_to_value = {
                 parameter.get("Name", ""): parameter.get("Value", "")
                 for parameter in res.get("Parameters", [])
@@ -94,21 +120,26 @@ class Secret:
 
             for n in self.name:
                 if n not in name_to_value:
-                    raise RuntimeError(f"Failed to get value for parameter [{n}]")
+                    raise SecretMisconfigured(f"Failed to get value for parameter [{n}]")
                 if not name_to_value[n]:
-                    raise RuntimeError(f"Empty value for parameter [{n}]")
+                    raise SecretMisconfigured(f"Empty value for parameter [{n}]")
 
             return [name_to_value[name] for name in self.name]
 
         def get_aws_ssm_secret(self):
+            from botocore.exceptions import BotoCoreError, ClientError
+
             name, secret_key_name = self.name, ""
             if "." in self.name:
                 name, secret_key_name = self.name.split(".", 1)
-            client = self._boto3_client("secretsmanager")
-            res = client.get_secret_value(SecretId=name)
+            try:
+                client = self._boto3_client("secretsmanager")
+                res = client.get_secret_value(SecretId=name)
+            except (BotoCoreError, ClientError) as e:
+                raise SecretFetchFailed(f"Failed to fetch secret [{name}]: {e}") from e
             secret_string = res.get("SecretString", "")
             if not secret_string:
-                raise RuntimeError(f"Empty value for secret [{name}]")
+                raise SecretMisconfigured(f"Empty value for secret [{name}]")
             if secret_key_name:
                 return json.loads(secret_string)[secret_key_name]
             return secret_string
@@ -131,13 +162,25 @@ class Secret:
                 root_to_indices.setdefault(root, []).append(i)
 
             results = [None] * len(self.name)
-            client = self._boto3_client("secretsmanager")
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            try:
+                client = self._boto3_client("secretsmanager")
+            except (BotoCoreError, ClientError) as e:
+                raise SecretFetchFailed(
+                    f"Failed to create secretsmanager client: {e}"
+                ) from e
 
             for root, indices in root_to_indices.items():
-                res = client.get_secret_value(SecretId=root)
+                try:
+                    res = client.get_secret_value(SecretId=root)
+                except (BotoCoreError, ClientError) as e:
+                    raise SecretFetchFailed(
+                        f"Failed to fetch secret [{root}]: {e}"
+                    ) from e
                 secret_string = res.get("SecretString", "")
                 if not secret_string:
-                    raise RuntimeError(f"Empty value for secret [{root}]")
+                    raise SecretMisconfigured(f"Empty value for secret [{root}]")
                 keys = [parsed[idx][1] for idx in indices]
                 # Only parse JSON when at least one entry requests a specific key;
                 # keyless requests return the raw secret string to stay compatible

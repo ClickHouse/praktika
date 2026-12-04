@@ -41,7 +41,7 @@ class RunnerConfig:
     """Configuration and runtime state for the GitHub Actions runner."""
 
     # Constants
-    version: int = 79
+    version: int = 1
     init_environment: str = Environment.TEST
     verbose = False
     script_path = os.path.abspath(__file__)
@@ -117,10 +117,20 @@ class EC2:
 
     @staticmethod
     def get_instance_metadata(path: str) -> str:
-        url = f"http://169.254.169.254/latest/meta-data/{path}"
         if config.verbose:
             log("Fetching instance metadata: " + path)
-        with request.urlopen(url, timeout=2) as resp:
+        token_request = request.Request(
+            "http://169.254.169.254/latest/api/token",
+            method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+        )
+        with request.urlopen(token_request, timeout=2) as resp:
+            token = resp.read().decode()
+        metadata_request = request.Request(
+            f"http://169.254.169.254/latest/meta-data/{path}",
+            headers={"X-aws-ec2-metadata-token": token},
+        )
+        with request.urlopen(metadata_request, timeout=2) as resp:
             res = resp.read().decode().strip()
         if config.verbose:
             log(f" {path} = {res}")
@@ -233,7 +243,7 @@ class Runner:
 
     def _get_token(self) -> str:
         """Get registration token from SSM Parameter Store."""
-        self._token = self.ec2.ssm_get_parameter("github_runner_registration_token")
+        self._token = self.ec2.ssm_get_parameter("runner_registration_token")
         return self._token
 
     def _check_conditions(self) -> None:

@@ -205,6 +205,8 @@ def _build_dockers(workflow, job_name):
                     add_latest=workflow.set_latest_for_docker_merged_manifest,
                 )
             )
+            if not results[-1].is_ok():
+                break
 
     return Result.create_from(results=results, info=job_info)
 
@@ -272,11 +274,8 @@ def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[R
             Shell.check("rm -rf .git/modules", verbose=True)
             Shell.check("git submodule sync", verbose=True, strict=True)
             Shell.check("git submodule init", verbose=True, strict=True)
-            # `git submodule update --jobs 8` parallelizes only the shallow clones;
-            # fetching each pinned commit the default-branch clone lacks and its
-            # checkout run one submodule at a time in a serial loop (the bulk of the
-            # time on a cache miss). Fan out per submodule with xargs instead, 8 at
-            # a time, as the build/fast-test jobs do -- ~3x faster on a full miss.
+            # `--jobs` parallelizes only the clones; the fetch of each pinned commit
+            # and its checkout run one submodule at a time, so fan out per submodule.
             paths = [path for _, path in Digest._get_submodules()]
             Shell.check(
                 "xargs --max-procs=8 --null --max-args=1 "
@@ -513,6 +512,29 @@ def _resolve_workflow_start_time(env):
     return Utils.timestamp()
 
 
+def _store_change_diff(env):
+    """Publish the diff of the pull request under test for `Info.get_change_diff`.
+
+    A failure is a workflow warning: GitHub refuses to generate a very large diff,
+    and each job that reads the diff decides what to do without it."""
+    try:
+        if env.PR_NUMBER > 0:
+            change_diff = GH.get_change_diff(env.PR_NUMBER, head_sha=env.SHA)
+        else:
+            # The merge group commit is the PR merged onto the queue base, not the
+            # PR head, and a PR cannot change while it is queued (a push removes it
+            # from the queue). Store the PR's own diff.
+            change_diff = GH.get_change_diff(env.LINKED_PR_NUMBER)
+        Info().store_change_diff(change_diff)
+        print(
+            f"NOTE: Stored the change diff [{change_diff['merge_base_sha']}...{change_diff['head_sha']}]"
+        )
+    except Exception as e:
+        message = f"Failed to store the change diff: {e}"
+        print(f"WARNING: {message}")
+        env.add_workflow_warning(message)
+
+
 def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     stop_watch = Utils.Stopwatch()
     # debug info
@@ -529,26 +551,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             name="Check Workflows",
             command=commands,
             fail_fast=True,
-        )
-
-    def _check_secrets(secrets):
-        print("Check Secrets")
-        stop_watch = Utils.Stopwatch()
-        infos = []
-        for secret_config in secrets:
-            value = secret_config.get_value()
-            if not value:
-                info = f"ERROR: Failed to read secret [{secret_config.name}]"
-                infos.append(info)
-                print(info)
-
-        info = "\n".join(infos)
-        return Result(
-            name="Check Secrets",
-            status=(Result.Status.FAIL if infos else Result.Status.OK),
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info=info,
         )
 
     def _check_db(workflow):
@@ -648,6 +650,12 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                 print("PR draft state has been changed")
                 env.PR_IS_DRAFT = is_draft
             env.dump()
+
+    if workflow.ext.get("enable_change_diff") and (
+        env.PR_NUMBER > 0
+        or (env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE and env.LINKED_PR_NUMBER > 0)
+    ):
+        _store_change_diff(env)
 
     if workflow.enable_report:
         print("Push pending CI report")
@@ -866,7 +874,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             )
         )
 
-    if results[-1].is_ok() and Settings.ENABLE_SUBMODULE_CACHE:
+    if results[-1].is_ok() and workflow.enable_cache and Settings.ENABLE_SUBMODULE_CACHE:
         result = _prepare_submodule_cache(workflow, workflow_config)
         if result is not None:
             results.append(result)
@@ -880,55 +888,8 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         if env.PR_NUMBER:
             commit_authors = set()
             try:
-                # Find the first merge commit (going backwards from SHA) that has no parent from BASE_BRANCH
-                # This indicates a merge from outside the base branch, where we should stop (support complex git scenarious with forks syncronization)
-                stop_commit = ""
-                merge_commits = Shell.get_output(
-                    f"git rev-list --merges origin/{env.BASE_BRANCH}..{env.SHA}",
-                    verbose=True,
-                ).strip()
-
-                if merge_commits:
-                    for merge_commit in reversed(merge_commits.split("\n")):
-                        if not merge_commit:
-                            continue
-                        # Get parents of this merge commit
-                        parents = Shell.get_output(
-                            f"git rev-parse {merge_commit}^@", verbose=False
-                        ).strip()
-
-                        # Check if any parent is reachable from BASE_BRANCH
-                        has_base_parent = False
-                        for parent in parents.split("\n"):
-                            if not parent:
-                                continue
-                            # Check if parent is ancestor of BASE_BRANCH or BASE_BRANCH is ancestor of parent
-                            try:
-                                Shell.check(
-                                    f"git merge-base --is-ancestor {parent} origin/{env.BASE_BRANCH}",
-                                    verbose=False,
-                                )
-                                has_base_parent = True
-                                break
-                            except Exception:
-                                pass
-
-                        if not has_base_parent:
-                            # Found a merge with no parent from BASE_BRANCH - stop here
-                            stop_commit = merge_commit
-                            print(
-                                f"Found merge commit without BASE_BRANCH parent: {merge_commit[:8]}"
-                            )
-                            break
-
-                # Get commit author emails, excluding merge commits, up to stop point
-                if stop_commit:
-                    end_ref = f"{stop_commit}^"
-                else:
-                    end_ref = env.SHA
-
                 commits_emails = Shell.get_output(
-                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{end_ref}",
+                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{env.SHA}",
                     verbose=True,
                 ).strip()
 
