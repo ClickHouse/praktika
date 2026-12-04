@@ -219,7 +219,14 @@ class GH:
             # an all-zero `before` is a created branch: all of it is new
             print(f"WARNING: the push has no previous head [{before}], the changed files are unknown")
             return None
-        statuses = {}
+        # Record each path's newest and oldest per-commit status so the net status
+        # over `before..sha` has range semantics: existence at `sha` comes from the
+        # newest commit that touched the path, and the added-vs-modified distinction
+        # from the oldest (i.e. whether the path already existed at `before`). A
+        # plain tip-only status would, for a file added early and modified later,
+        # report "modified" and hide it from get_added_files.
+        newest = {}
+        oldest = {}
         commit = sha
         for _ in range(cls.PUSH_MAX_COMMITS):
             output = cls.get_output_with_retries(
@@ -235,12 +242,31 @@ class GH:
             if len(files) >= cls.COMMIT_FILES_LIMIT:
                 break
             for path, status in commit_statuses.items():
-                statuses.setdefault(path, status)
+                newest.setdefault(path, status)  # first seen == newest commit
+                oldest[path] = status  # last seen == oldest commit
             if parent == before:
-                return statuses
+                return cls._net_push_statuses(newest, oldest)
             commit = parent
         print(f"WARNING: failed to read all files of the push {before}..{sha}, the changed files are unknown")
         return None
+
+    @classmethod
+    def _net_push_statuses(cls, newest, oldest) -> Dict[str, str]:
+        """Collapse per-path newest/oldest per-commit statuses into the net status
+        over the pushed range. The newest commit decides whether the path still
+        exists at `sha`; the oldest decides whether it existed at `before`."""
+        S = cls.FileStatus
+        result = {}
+        for path, newest_status in newest.items():
+            if newest_status in (S.REMOVED, S.RENAMED_FROM):
+                result[path] = S.REMOVED
+            elif oldest[path] in (S.ADDED, S.COPIED):
+                result[path] = S.ADDED
+            elif oldest[path] == S.RENAMED:
+                result[path] = S.RENAMED
+            else:
+                result[path] = S.MODIFIED
+        return result
 
     @classmethod
     def get_changed_files(cls, strict=False) -> Optional[List[str]]:
