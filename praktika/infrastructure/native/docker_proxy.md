@@ -266,9 +266,8 @@ so the replacement boots with the new user_data.
    transmitted bytes stay modest (tens of GB over weeks, not multi-TB).
 
 6. **Web UI.** With `enable_ui=True` + `configure_tailscale(...)`, the repo/tag
-   browser is at `https://{hostname}.<tailnet>.ts.net/home`. For the current
-   `clickhouse-private` deployment that is
-   <https://dockerhub-proxy.tail983ac.ts.net/home>.
+   browser is at `https://{hostname}.<tailnet>.ts.net/home` (reachable only from
+   the tailnet).
 
 ## Runner integration (baked into the image)
 

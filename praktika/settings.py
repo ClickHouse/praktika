@@ -171,6 +171,13 @@ class _Settings:
     # short jobs on small runners are too noisy and not worth right-sizing.
     HOST_METRICS_MIN_LABEL_DURATION_SEC: int = 1800
     HOST_METRICS_MIN_LABEL_MEM_GB: int = 15
+    # A kernel OOM kill is counted machine-wide via /proc/vmstat oom_kill, but a
+    # memory-cgroup (CONSTRAINT_MEMCG) kill may hit an unrelated co-tenant that
+    # runs in its own cgroup with its own limit (e.g. a host security sensor),
+    # not the job. A kill whose victim cgroup/task matches one of these
+    # substrings is surfaced as a warning but does not fail the job. Empty by
+    # default (every OOM fails the job); set in a fork to name its host agents.
+    HOST_METRICS_OOM_IGNORE_CGROUPS: Optional[List[str]] = None
     GH_AUTH_LAMBDA_NAME: str = ""
     GH_AUTH_LAMBDA_REGION: str = ""
 
@@ -348,6 +355,8 @@ _USER_DEFINED_SETTINGS = [
     "HOST_METRICS_DISK_PATH",
     "HOST_METRICS_MIN_LABEL_DURATION_SEC",
     "HOST_METRICS_MIN_LABEL_MEM_GB",
+    "HOST_METRICS_OOM_IGNORE_CGROUPS",
+    "HTML_PAGE_NAME",
 ]
 
 
