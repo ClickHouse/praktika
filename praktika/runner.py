@@ -766,7 +766,24 @@ class Runner:
         if kernel_log:
             try:
                 oom_file = f"{Settings.TEMP_DIR}/oom_kernel.log"
-                with open(oom_file, "w", encoding="utf8") as f:
+                # TEMP_DIR (./ci/tmp) sits inside the checkout that is mounted
+                # writable into the job container, so job code can pre-plant a
+                # symlink at this predictable path. This write runs host-side as
+                # root AFTER the job has exited, so there is no live process to
+                # race: unlink whatever is there (removes a symlink without
+                # following it) and create exclusively with O_NOFOLLOW, so a
+                # re-appearing symlink aborts the write instead of being chased
+                # into an arbitrary host file.
+                try:
+                    os.unlink(oom_file)
+                except FileNotFoundError:
+                    pass
+                fd = os.open(
+                    oom_file,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o644,
+                )
+                with os.fdopen(fd, "w", encoding="utf8") as f:
                     f.write(kernel_log + "\n")
                 result.set_files([oom_file], strict=False)
             except OSError as e:
