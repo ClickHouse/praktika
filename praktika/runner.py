@@ -268,6 +268,13 @@ class Runner:
             JOB_CONFIG=job,
         ).dump()
 
+        # TODO: push change-filtering is not wired up. GH.get_changed_file_statuses()
+        # already supports the push range (it reads PUSH_BEFORE_SHA and walks
+        # before..head via _get_push_file_statuses), but this store step is gated to
+        # pr > 0, so native push Config jobs reach check_affected_jobs() with no
+        # changed_files in JOB_KV_DATA and fail open — every job runs instead of
+        # filtering on before..head_sha. To enable, also fetch/store statuses when
+        # info.is_push_event and PUSH_BEFORE_SHA is set.
         if pr and pr > 0:
             changed_file_statuses = GH.get_changed_file_statuses()
             if changed_file_statuses is not None:

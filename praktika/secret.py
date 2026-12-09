@@ -14,6 +14,31 @@ class SecretMisconfigured(RuntimeError):
     was answered, so retrying or tolerating it would hide a real misconfiguration."""
 
 
+# AWS client-error codes that mean the store answered and the secret simply is not
+# there. Absence is a misconfiguration, not a transient fetch failure, so these are
+# mapped to `SecretMisconfigured` while every other boto error stays `SecretFetchFailed`.
+_SECRET_NOT_FOUND_ERROR_CODES = frozenset(
+    {
+        "ParameterNotFound",
+        "ParameterVersionNotFound",
+        "ResourceNotFoundException",
+    }
+)
+
+
+def _classify_aws_error(e, message):
+    """Return the typed exception for a boto failure: `SecretMisconfigured` when the
+    store reported the secret as not found, `SecretFetchFailed` otherwise."""
+    from botocore.exceptions import ClientError
+
+    code = ""
+    if isinstance(e, ClientError):
+        code = e.response.get("Error", {}).get("Code", "")
+    if code in _SECRET_NOT_FOUND_ERROR_CODES:
+        return SecretMisconfigured(f"{message}: {e}")
+    return SecretFetchFailed(f"{message}: {e}")
+
+
 class Secret:
 
     class Type:
@@ -87,8 +112,8 @@ class Secret:
                     WithDecryption=True,
                 )
             except (BotoCoreError, ClientError) as e:
-                raise SecretFetchFailed(
-                    f"Failed to fetch parameter [{self.name}]: {e}"
+                raise _classify_aws_error(
+                    e, f"Failed to fetch parameter [{self.name}]"
                 ) from e
             value = res.get("Parameter", {}).get("Value", "")
             if not value:
@@ -110,8 +135,8 @@ class Secret:
                     WithDecryption=True,
                 )
             except (BotoCoreError, ClientError) as e:
-                raise SecretFetchFailed(
-                    f"Failed to fetch parameters {self.name}: {e}"
+                raise _classify_aws_error(
+                    e, f"Failed to fetch parameters {self.name}"
                 ) from e
             name_to_value = {
                 parameter.get("Name", ""): parameter.get("Value", "")
@@ -136,12 +161,17 @@ class Secret:
                 client = self._boto3_client("secretsmanager")
                 res = client.get_secret_value(SecretId=name)
             except (BotoCoreError, ClientError) as e:
-                raise SecretFetchFailed(f"Failed to fetch secret [{name}]: {e}") from e
+                raise _classify_aws_error(e, f"Failed to fetch secret [{name}]") from e
             secret_string = res.get("SecretString", "")
             if not secret_string:
                 raise SecretMisconfigured(f"Empty value for secret [{name}]")
             if secret_key_name:
-                return json.loads(secret_string)[secret_key_name]
+                try:
+                    return json.loads(secret_string)[secret_key_name]
+                except (json.JSONDecodeError, KeyError) as e:
+                    raise SecretMisconfigured(
+                        f"Secret [{name}] is missing key [{secret_key_name}] or is not valid JSON: {e}"
+                    ) from e
             return secret_string
 
         def get_aws_ssm_secrets_batched(self):
@@ -167,17 +197,15 @@ class Secret:
             try:
                 client = self._boto3_client("secretsmanager")
             except (BotoCoreError, ClientError) as e:
-                raise SecretFetchFailed(
-                    f"Failed to create secretsmanager client: {e}"
+                raise _classify_aws_error(
+                    e, "Failed to create secretsmanager client"
                 ) from e
 
             for root, indices in root_to_indices.items():
                 try:
                     res = client.get_secret_value(SecretId=root)
                 except (BotoCoreError, ClientError) as e:
-                    raise SecretFetchFailed(
-                        f"Failed to fetch secret [{root}]: {e}"
-                    ) from e
+                    raise _classify_aws_error(e, f"Failed to fetch secret [{root}]") from e
                 secret_string = res.get("SecretString", "")
                 if not secret_string:
                     raise SecretMisconfigured(f"Empty value for secret [{root}]")
@@ -185,13 +213,20 @@ class Secret:
                 # Only parse JSON when at least one entry requests a specific key;
                 # keyless requests return the raw secret string to stay compatible
                 # with non-JSON secrets.
-                secret_data = (
-                    json.loads(secret_string)
-                    if any(k is not None for k in keys)
-                    else None
-                )
-                for idx, key in zip(indices, keys):
-                    results[idx] = secret_data[key] if key is not None else secret_string
+                try:
+                    secret_data = (
+                        json.loads(secret_string)
+                        if any(k is not None for k in keys)
+                        else None
+                    )
+                    for idx, key in zip(indices, keys):
+                        results[idx] = (
+                            secret_data[key] if key is not None else secret_string
+                        )
+                except (json.JSONDecodeError, KeyError) as e:
+                    raise SecretMisconfigured(
+                        f"Secret [{root}] is missing a requested key or is not valid JSON: {e}"
+                    ) from e
 
             return results
 
