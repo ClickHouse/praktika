@@ -16,6 +16,7 @@ RETENTION_PREFIXES = [
     "REFs/",
     "pr/",
     "runs/",
+    "job-data/",
     "ai-sessions/",
     "ci_cache/",
     "external-pr-approvals/",

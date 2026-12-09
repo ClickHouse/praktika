@@ -286,6 +286,25 @@ have a short S3 retention (a few days — large, consumed within minutes). See
   this identity-policy Deny. Treat it as defense-in-depth, not a hard confidentiality
   boundary; enforcing it would require dropping public reads of the PR tier. A
   private project with no untrusted actor can omit these Denys (whole-bucket is fine).
+- **Run-state segregation (control plane vs data plane).** Per-run S3 objects are
+  split by trust into two top-level prefixes so the runner role never gains write
+  to a run's authoritative state (see `s3-layout.md` and
+  `praktika/orchestrator/state.py` `JOB_DATA_S3_PREFIX`):
+
+  | Prefix | Writer | Runner role |
+  |---|---|---|
+  | `runs/<run_id>/…` (state.json, cancel, cancel-request, rerun-request/, resume.lock) | orchestrator + webhook lambda | **read-only** (polls state.json) |
+  | `job-data/<run_id>/<job>/…` (final.json, heartbeat.json, controller.log) | job runner (untrusted) | read+write |
+
+  This matters because the partial-rerun handler trusts `state.json`'s `event_type`
+  and `repo_snapshot_key` for the PR-rerun authorization path (live-head + fork
+  checks). With a bucket-wide runner role, a compromised job could overwrite another
+  run's `state.json` and relabel/re-point it; scoping the runner role to
+  **write `job-data/*`, read-only `runs/*`** removes that write entirely. The
+  praktika path split is the enabler; the IAM scope (in `projects.py` /
+  `clickhouse_private.py`) is what enforces it. Cross-PR (untrusted→untrusted)
+  tampering within `job-data/` is accepted — a job result is already untrusted
+  input and is never used as an authorization signal.
 - **Merge safety.** Git merge is data-only (no PR code runs during the merge), so
   merging untrusted fork content in the baked controller is safe. Merging trusted
   base code with untrusted fork code and running it is the standard `pull_request`

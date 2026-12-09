@@ -1,7 +1,7 @@
 """Tests for WorkflowState.sweep_completions — the orchestrator's S3-based
 job-completion path (phase 2 of the liveness work).
 
-The runner writes ``runs/<run_id>/<job>/final.json`` with
+The runner writes ``job-data/<run_id>/<job>/final.json`` with
 ``{rc, environment, ...}`` on exit and the orchestrator polls it here
 instead of consuming SQS ``job_completion`` messages. The same
 WorkflowState is restart-safe: the file is durable in S3, so an
@@ -120,6 +120,7 @@ def _make_state(
     state._cancel_s3_bucket = "test-bucket"
     state._run_id = run_id
     state._runs_s3_prefix = f"runs/{run_id}"
+    state._job_data_s3_prefix = f"job-data/{run_id}"
     state.local_mode = False
     state.cancelled = False
     state._environment = None
@@ -183,7 +184,7 @@ def _put_final(
     error=None,
     check_output=None,
 ):
-    key = f"runs/{run_id}/{_normalize_job_name_for_s3(job_name)}/final.json"
+    key = f"job-data/{run_id}/{_normalize_job_name_for_s3(job_name)}/final.json"
     payload = {"type": "job_completion", "job_name": job_name, "rc": rc, "ts": time.time()}
     if environment is not None:
         payload["environment"] = environment

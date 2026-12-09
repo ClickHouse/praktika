@@ -137,12 +137,12 @@ class OrchestratorPool:
     capacity_reserve: int = 0
     # Scale-up pacing for auto-scaled pools (ignored when scaling is Disabled):
     # the fraction (0, 1] of the outstanding demand gap the autoscaler closes each
-    # iteration. 0.8 (default) closes most of the gap each iteration; 0.3 is a
-    # gentler ramp; 1.0 covers the whole backlog at once (lowest queue wait,
-    # higher chance of transient over-provisioning). The iteration period is the
-    # autoscaler schedule (pool_autoscaler_interval_seconds, default 60s), which
-    # is global across pools.
-    scale_coefficient: float = 0.8
+    # iteration. 1.0 (default) covers the whole backlog at once (lowest queue wait,
+    # higher chance of transient over-provisioning); 0.8 closes most of the gap each
+    # iteration; 0.3 is a gentler ramp. The iteration period is the autoscaler
+    # schedule (pool_autoscaler_interval_seconds, default 60s), which is global
+    # across pools.
+    scale_coefficient: float = 1
     # TODO: Consider updating ext["allowed_push_branches"] automatically from MainCI push workflow branches.
     ext: Dict[str, Any] = field(default_factory=dict)
 

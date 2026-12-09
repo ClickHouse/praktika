@@ -93,7 +93,7 @@ def _queue_prefix():
 
 
 # Job liveness — S3-based heartbeat (see roadmap). The job agent posts
-# ``heartbeat.json`` under ``runs/<run_id>/<job>/`` every
+# ``heartbeat.json`` under ``job-data/<run_id>/<job>/`` every
 # ``HEARTBEAT_INTERVAL_S``. The orchestrator sweeps dispatched jobs once per
 # wait() cycle and marks them dead under two rules:
 #   - still QUEUED (dispatched but never picked up) AND age since kick >
@@ -138,6 +138,13 @@ WAIT_POLL_INTERVAL_S = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
 # stops being re-dispatched once it hits this many re-runs, so it can never loop
 # forever. Generous enough for real manual re-runs.
 MAX_RERUNS_PER_JOB = int(getattr(Settings, "MAX_RERUNS_PER_JOB", 5) or 5)
+
+
+# Top-level S3 prefix for the UNTRUSTED data plane (per-job final.json +
+# heartbeat.json written by job runners). Kept separate from the trusted
+# runs/<run_id>/ control plane so the runner IAM role can be scoped to write
+# here with only read on runs/. Must match job_runner.JOB_DATA_S3_PREFIX.
+JOB_DATA_S3_PREFIX = "job-data"
 
 
 def _normalize_job_name_for_s3(name):
@@ -1133,16 +1140,36 @@ class WorkflowState:
         self._sqs = None
         self._queue_urls = {}
 
-        # Per-run S3 prefix. Lambda → orchestrator cancel flows through S3:
-        # lambda writes either runs/<run_id>/cancel-request (manual UI button)
-        # or a queue-scoped pr/<pr>/cancel-before-<scope> marker (new push,
-        # fan-out to older runs in the same orchestrator scope only);
-        # sweep_cancel polls both. The orchestrator → runners kill flag at
-        # runs/<run_id>/cancel is written by cancel_unfinished_jobs.
+        # Per-run S3 prefixes, split by TRUST so IAM can express the boundary as
+        # a plain prefix scope instead of per-key Deny rules:
+        #
+        #   runs/<run_id>/…      — TRUSTED control plane. state.json, cancel,
+        #                          cancel-request, rerun-request/, resume.lock.
+        #                          Written ONLY by the orchestrator and the
+        #                          webhook lambda; job runners get read-only here
+        #                          (they poll state.json). A compromised job must
+        #                          not be able to forge these, since the rerun
+        #                          handler trusts state.json (event_type,
+        #                          repo_snapshot_key) for its authorization path.
+        #   job-data/<run_id>/<job>/… — UNTRUSTED data plane. final.json +
+        #                          heartbeat.json, written by the job runner that
+        #                          executes (possibly untrusted PR) code. See
+        #                          _final_state_s3_key / _heartbeat_s3_key and the
+        #                          mirror in job_runner._member_task.
+        #
+        # Lambda → orchestrator cancel flows through the control plane: the lambda
+        # writes runs/<run_id>/cancel-request (manual UI button) or a queue-scoped
+        # pr/<pr>/cancel-before-<scope> marker; sweep_cancel polls both. The
+        # orchestrator → runners kill flag at runs/<run_id>/cancel is written by
+        # cancel_unfinished_jobs.
         from ..settings import Settings
 
         self._cancel_s3_bucket = Settings.S3_ARTIFACT_BUCKET
         self._runs_s3_prefix = f"runs/{self._run_id}"
+        # Untrusted per-job output lives under a separate top-level prefix (kept
+        # in sync with job_runner._member_task) so the runner role can be granted
+        # write here while holding only read on runs/.
+        self._job_data_s3_prefix = f"{JOB_DATA_S3_PREFIX}/{self._run_id}"
         self._cancel_s3_key = f"{self._runs_s3_prefix}/cancel"
         self._cancel_request_s3_key = f"{self._runs_s3_prefix}/cancel-request"
         # Persisted DAG snapshot (per-job status/check_id + environment +
@@ -2354,11 +2381,13 @@ class WorkflowState:
     # ---------------------------------------------------------- liveness
 
     def _heartbeat_s3_key(self, job_name):
-        return f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
+        return f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
 
     def _final_state_s3_key(self, job_name):
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
         return (
-            f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
+            f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
         )
 
     def sweep_cancel(self):
@@ -2415,7 +2444,7 @@ class WorkflowState:
         """Advance in-flight jobs whose ``final.json`` has landed in S3.
 
         Replaces the SQS ``job_completion`` path: the runner writes
-        ``runs/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
+        ``job-data/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
         on exit; we read it here and call ``js.finish``. ``finish`` is a
         no-op for non-in-flight jobs, so seeing the same file twice (e.g.
         across orchestrator restart) is harmless. No-op in local mode and
@@ -3014,11 +3043,11 @@ class WorkflowState:
         """End-of-run hook.
 
         Phase 2b retired the per-run SQS queue, so this is now a no-op.
-        Per-run S3 objects under ``runs/<run_id>/`` (heartbeats, final
-        states, cancel flags) are intentionally left in place — they are
-        useful for debugging and small enough to be cleaned up by the
-        bucket's lifecycle policy rather than by the orchestrator at end
-        of run.
+        Per-run S3 objects — control under ``runs/<run_id>/`` (cancel flags,
+        state) and per-job output under ``job-data/<run_id>/`` (heartbeats,
+        final states) — are intentionally left in place: they are useful for
+        debugging and small enough to be cleaned up by the bucket's lifecycle
+        policy rather than by the orchestrator at end of run.
         """
         return
 

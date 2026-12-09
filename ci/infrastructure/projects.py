@@ -12,7 +12,7 @@ _PRAKTIKA_PACKAGE_BASE_URL = (
 # so image builds are reproducible and a bump forces a fresh AMI (see
 # _image_builders). This is deliberately frozen (it lags head) and only moves on
 # an AMI rebake — don't auto-track the head pyproject version.
-_PRAKTIKA_BASE_VERSION = "0.1.32"
+_PRAKTIKA_BASE_VERSION = "0.1.33"
 _PRAKTIKA_BASE_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/praktika-{_PRAKTIKA_BASE_VERSION}-py3-none-any.whl"
 )
@@ -122,7 +122,28 @@ _RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_DOCKER_REGISTRY,
 ]
 _RUNNER_ALLOWED_SECRETS = []
-_RUNNER_ALLOWED_S3_PREFIXES = ["artifacts-eu-north-1"]
+# Runner instance roles get read+write on the artifact bucket's DATA prefixes
+# only — NOT the trusted run-control plane (runs/<run_id>/: state.json, cancel,
+# cancel-request, rerun-request/, resume.lock), which belongs to the
+# workflow-orchestrator role + webhook lambda. A job runner must not be able to
+# overwrite ANOTHER run's state.json: the partial-rerun handler trusts it for PR
+# authorization (event_type + repo_snapshot_key gate the live-head / fork checks).
+# runs/ is granted read-only below so runners can still poll state.json. Enumerated
+# (not whole-bucket / allow_all) so the trust boundary is visible here. Per-job
+# output goes under job-data/ (see praktika.orchestrator.state.JOB_DATA_S3_PREFIX).
+# Untrusted pr-* pools are additionally denied *write* to the trusted REFs/ tier
+# (and trusted pools denied PRs/) by the per-pool trust Deny below. Bare bucket
+# names are namespaced to praktika-artifacts-eu-north-1 by the deploy sweep.
+_RUNNER_ALLOWED_S3_PREFIXES = [
+    "artifacts-eu-north-1/PRs",       # PR report tree + repo-snapshot + merge-base-pin
+    "artifacts-eu-north-1/REFs",      # push report tree + repo-snapshot
+    "artifacts-eu-north-1/job-data",  # per-job final.json / heartbeat.json / controller.log
+    "artifacts-eu-north-1/ci_cache",  # cache success records + submodule archives
+]
+# Trusted control plane — runners poll state.json; read-only, never write.
+_RUNNER_ALLOWED_S3_PREFIXES_READONLY = [
+    "artifacts-eu-north-1/runs",
+]
 _RUNNER_ALLOW_ALL_SSM_PARAMETERS = False
 _RUNNER_ALLOW_ALL_SECRETS = False
 _RUNNER_ALLOW_ALL_S3_PREFIXES = False
@@ -231,6 +252,7 @@ def _runner_pool(
         allowed_ssm_parameters=list(_RUNNER_ALLOWED_SSM_PARAMETERS),
         allowed_secrets=list(_RUNNER_ALLOWED_SECRETS),
         allowed_s3_prefixes=list(_RUNNER_ALLOWED_S3_PREFIXES),
+        allowed_s3_prefixes_readonly=list(_RUNNER_ALLOWED_S3_PREFIXES_READONLY),
         allow_all_ssm_parameters=_RUNNER_ALLOW_ALL_SSM_PARAMETERS,
         allow_all_secrets=_RUNNER_ALLOW_ALL_SECRETS,
         allow_all_s3_prefixes=_RUNNER_ALLOW_ALL_S3_PREFIXES,

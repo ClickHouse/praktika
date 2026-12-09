@@ -62,6 +62,7 @@ def _make_queued_state(job_names, started_at_offsets, fake_s3, run_id="run42"):
     state._cancel_s3_bucket = "test-bucket"
     state._run_id = run_id
     state._runs_s3_prefix = f"runs/{run_id}"
+    state._job_data_s3_prefix = f"job-data/{run_id}"
     state.local_mode = False
     state.cancelled = False
     now = time.time()
@@ -96,7 +97,7 @@ def _make_queued_state(job_names, started_at_offsets, fake_s3, run_id="run42"):
 
 
 def _put_heartbeat(fake_s3, run_id, job_name, ts, **fields):
-    key = f"runs/{run_id}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
+    key = f"job-data/{run_id}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
     body = {"ts": ts, "status": "running"}
     body.update(fields)
     fake_s3.put("test-bucket", key, json.dumps(body).encode())
@@ -290,7 +291,7 @@ def test_heartbeat_sets_check_in_progress_with_runner_id():
     state = _make_queued_state(["A"], {"A": 5}, s3)
     check = _FakeCheck()
     state.jobs["A"].check = check
-    key = f"runs/run42/{_normalize_job_name_for_s3('A')}/heartbeat.json"
+    key = f"job-data/run42/{_normalize_job_name_for_s3('A')}/heartbeat.json"
     s3.put(
         "test-bucket",
         key,

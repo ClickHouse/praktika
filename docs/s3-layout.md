@@ -8,7 +8,7 @@ is the same bucket (`S3_REPORT_BUCKET == S3_ARTIFACT_BUCKET`).
 Below, variables are written as `<…>`; everything else is a fixed prefix. The
 bucket is whole-bucket public-read (`s3:GetObject` on `*`), and lifecycle rules
 expire the *ephemeral* prefixes (`RETENTION_PREFIXES`: `PRs/`, `REFs/`, `runs/`,
-`ci_cache/`, …) after `retention_days`, while root objects and `packages/` are kept
+`job-data/`, `ci_cache/`, …) after `retention_days`, while root objects and `packages/` are kept
 forever. The repo-snapshot sub-prefixes (`{PRs,REFs}/repo-snapshot/v1/`) have their
 own **short** retention (a few days — `SHORT_RETENTION_PREFIXES`) since the archives
 are large and consumed within minutes of creation; S3 applies the earliest-expiring
@@ -46,16 +46,37 @@ The report prefix is built by `_Environment.get_s3_prefix_static`:
 
 `<run_id>` = the GitHub check-run id (a UUID in local mode).
 
+Per-run objects are split into **two top-level prefixes by trust**, so IAM can
+grant the untrusted job runner write to its own output without any access to the
+run's authoritative control state (see `praktika/orchestrator/state.py`
+`JOB_DATA_S3_PREFIX` / `_job_data_s3_prefix`). The split exists because the rerun
+handler trusts `state.json` (its `event_type` + `repo_snapshot_key`) for the
+PR-rerun authorization path — a compromised job must not be able to forge it.
+
+### `runs/<run_id>/…` — TRUSTED control plane
+
+Written only by the **orchestrator** (workflow role) and the **webhook lambda**.
+Job runners get *read-only* here (they poll `state.json`). The runner IAM role
+must **not** have write to `runs/`.
+
 | Key | Purpose |
 |---|---|
 | `runs/<run_id>/state.json` | DAG snapshot; its `finalized` flag routes reruns (live orchestrator vs resume). |
 | `runs/<run_id>/cancel` | Kill flag the runners poll (cancel-on-new-push / explicit cancel). |
 | `runs/<run_id>/cancel-request` | Cancel request the orchestrator observes. |
-| `runs/<run_id>/resume.lock` | Rerun/resume mutex. |
+| `runs/<run_id>/resume.lock` | Rerun/resume mutex (claimed by the lambda, released by the orchestrator/controller workflow role). |
 | `runs/<run_id>/rerun-request/…` | Pending rerun requests. |
-| `runs/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
-| `runs/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
-| `runs/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); linked on that job's result when `praktika_debug`. |
+
+### `job-data/<run_id>/<Job_Name>/…` — UNTRUSTED data plane
+
+Written by the **job runner** (`ROLE_RUNNER`) that executes possibly-untrusted PR
+code. The runner IAM role is scoped to write *here* (and read-only on `runs/`).
+
+| Key | Purpose |
+|---|---|
+| `job-data/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
+| `job-data/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
+| `job-data/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); key derived from `final.json`'s directory. Linked on that job's result when `praktika_debug`. |
 
 Note `<Job_Name>` here keeps spaces replaced by underscores but is otherwise the
 job name (distinct from the report tree's `<norm_job>`).
