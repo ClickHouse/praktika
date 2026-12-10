@@ -496,6 +496,16 @@
         }
     };
 
+    function escapeHtml(str) {
+        // Escape HTML special chars so untrusted text (e.g. result.info, which
+        // can carry runner-written job output / heartbeat fields) can't inject
+        // markup when interpolated into innerHTML. Uses the DOM's own text-node
+        // escaping, which neutralizes & < > for an element-text context.
+        const div = document.createElement('div');
+        div.textContent = str == null ? '' : String(str);
+        return div.innerHTML;
+    }
+
     function toggleTheme() {
         document.body.classList.toggle('night-theme');
         if (document.body.classList.contains('night-theme')) {
@@ -2732,7 +2742,14 @@
         if (result.info) {
             const textDiv = document.createElement('div');
             textDiv.id = 'info-content';
-            const info = (result.info || '').replace(/\n/g, '<br>');
+            // result.info is untrusted: for a timed-out job it carries runner-written
+            // heartbeat fields (instance_id/phase), and in general it echoes job
+            // output. Escape HTML FIRST, then apply the two intentional format
+            // substitutions (newline -> <br>, and the leading "ERROR: " badge), so
+            // injected markup like "<img onerror=...>" renders inert instead of
+            // executing script in the report origin (which, behind the debug proxy,
+            // is the same origin as the /term terminal).
+            const info = escapeHtml(result.info || '').replace(/\n/g, '<br>');
             textDiv.innerHTML = info.replace('ERROR: ', '<span class="status-error">ERROR:</span> ');
             resultsDiv.appendChild(textDiv);
         }
@@ -3163,10 +3180,12 @@
         const base_url = urlParams.get('base_url');
 
         // Proxy URL: from URL param (persisted) or localStorage
-        const proxyParam = urlParams.get('proxy');
-        if (proxyParam) {
-            localStorage.setItem('privateBaseUrl', proxyParam.replace(/\/+$/, ''));
-        }
+        // The report proxy base URL (which serves private reports AND is the
+        // live-debug terminal's destination origin) is set ONLY via the explicit
+        // proxy-toggle prompt() — intentionally not from a URL query param. A
+        // ?proxy= link would let a crafted report URL silently repoint the stored
+        // proxy at an attacker origin, phishing the terminal/private reports. See
+        // toggleProxy().
         const privateBaseUrl = localStorage.getItem('privateBaseUrl') || null;
 
         const nameParams = [];
