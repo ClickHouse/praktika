@@ -171,7 +171,8 @@ needs an AMI rebake, as today).
 #### `praktika_controller_version` (per-run controller pin, self-upgrade)
 
 The controller is the `praktika-controller` wheel installed into the system
-`python3.12` and run by systemd (`Restart=always`). When the frozen
+`python3` (3.13 on the AL2023 recipes, 3.14 on Ubuntu 26.04) and run by systemd
+(`Restart=always`). When the frozen
 `praktika_controller_version` differs from the source the controller last
 installed, the controller **self-upgrades**: at the idle boundary (a message is
 received but not yet processed), it **releases the message back to the queue

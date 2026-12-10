@@ -87,7 +87,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv contents (_runtime_prebuilt_venvs) or
     # the baked controller component (_praktika_controller_component).
-    recipe_version = "1.0.27"
+    recipe_version = "1.0.30"
 
     return [
         Components.create_awslinux_image_builder_config(
@@ -286,7 +286,7 @@ _runner_pools = [
         capacity_reserve=3,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     _runner_pool(
@@ -308,7 +308,7 @@ _runner_pools = [
         host_metrics=True,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     _runner_pool(
@@ -318,7 +318,7 @@ _runner_pools = [
         host_metrics=True,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --ignore-installed {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --ignore-installed {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     _runner_pool(
@@ -329,7 +329,7 @@ _runner_pools = [
         untrusted=True,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     _runner_pool(
@@ -339,7 +339,7 @@ _runner_pools = [
         untrusted=True,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     _runner_pool(
@@ -349,7 +349,7 @@ _runner_pools = [
         untrusted=True,
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --ignore-installed {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --ignore-installed {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
     # Dedicated pool for the AI Code Review job. Identical to arm-2xsmall, plus a
@@ -363,7 +363,7 @@ _runner_pools = [
         ext={"iam_statements": [_CODE_REVIEW_BEDROCK_IAM_STATEMENT]},
         user_data=_runner_user_data(
             "# Update the controller if changed (to test new version w/o image rebuild)\n"
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages"
         ),
     ),
 ]
@@ -419,7 +419,7 @@ _orchestrator_pool = Components.OrchestratorPool(
             "set -xeuo pipefail",
             "",
             "# Update the controller if changed (to test new version w/o image rebuild)",
-            f"python3.12 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages",
+            f"python3 -m pip install --force-reinstall {_PRAKTIKA_CONTROLLER_WHL} --break-system-packages",
             "# Add any host customization you need above this line.",
             "/usr/local/bin/praktika-configure-cloudwatch-agent",
             "/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/etc/praktika/amazon-cloudwatch-agent.json -s",
