@@ -87,12 +87,27 @@ def _acquire_slot():
         return None  # uncapped
     try:
         os.makedirs(_SLOT_DIR, exist_ok=True)
-        os.chmod(_SLOT_DIR, 0o777)  # shared by ttyd (root) and direct-ssh (ec2-user)
+        # Sticky (1777) + world-writable: shared by ttyd (root) and direct-ssh
+        # (ec2-user), but the sticky bit stops a non-owner from rm'ing+recreating
+        # another user's slot file (e.g. replacing it with a symlink). This process
+        # (and ttyd) runs as ROOT, so a plain 0777 dir would let an unprivileged
+        # local account (e.g. the caddy service) plant a symlink that the root
+        # os.open below follows into an arbitrary file.
+        os.chmod(_SLOT_DIR, 0o1777)
     except OSError:
         return None  # can't set up slots -> fail open rather than block maintainers
     for i in range(n):
         try:
-            fd = os.open(os.path.join(_SLOT_DIR, f"slot-{i}"), os.O_CREAT | os.O_RDWR, 0o666)
+            # O_NOFOLLOW: never follow a symlink in the final path component. With
+            # the world-writable slot dir this is the integrity boundary — if an
+            # attacker pre-planted slot-i as a symlink to a root-owned file, the
+            # open fails (ELOOP) and we skip the slot instead of letting root open
+            # (and fchmod) the link target. os.open raises OSError on ELOOP.
+            fd = os.open(
+                os.path.join(_SLOT_DIR, f"slot-{i}"),
+                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                0o666,
+            )
         except OSError:
             continue
         try:
