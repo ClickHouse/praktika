@@ -171,6 +171,7 @@ workflow = Workflow.Config(
             command=(
                 "python3 -m praktika review --provider bedrock-openai "
                 "--model global.openai.gpt-6.1-sol --reasoning-effort high "
+                "--timeout 180 "
                 "--prompt ./ci/prompts/code_review.md --fail-for-draft-pr "
                 "--fail-on-blocking --enable-approve"
             ),
