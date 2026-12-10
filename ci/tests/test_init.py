@@ -339,7 +339,6 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
         (
             f"{project_slug}-artifacts-us-east-1/PRs/*",
             f"{project_slug}-artifacts-us-east-1/REFs/*",
-            f"{project_slug}-artifacts-us-east-1/job-data/*",
             f"{project_slug}-artifacts-us-east-1/ci_cache/*",
         )
     }

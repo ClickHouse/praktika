@@ -647,12 +647,13 @@ def _infrastructure_template(answers: InitAnswers) -> str:
         # the webhook lambda and is granted READ-ONLY below — a job runner must not
         # be able to overwrite another run's state.json, which the partial-rerun
         # handler trusts for PR authorization (event_type + repo_snapshot_key gate
-        # the live-head / fork checks). Per-job output goes under job-data/ (see
-        # praktika.orchestrator.state.JOB_DATA_S3_PREFIX). Enumerated (not
-        # whole-bucket, and allow_all_s3_prefixes stays False) so the trust
-        # boundary is visible here. Add a prefix if your jobs write a new top-level
-        # area. See praktika/docs/s3-layout.md.
-        _RUNNER_DATA_PREFIXES = ("PRs", "REFs", "job-data", "ci_cache")
+        # the live-head / fork checks). Per-job output nests under the run's tier
+        # (PRs/|REFs//job-data/, see praktika.orchestrator.state.JOB_DATA_S3_PREFIX),
+        # so it rides the PRs//REFs/ grants and is partitioned by the same per-pool
+        # trust Deny. Enumerated (not whole-bucket, and allow_all_s3_prefixes stays
+        # False) so the trust boundary is visible here. Add a prefix if your jobs
+        # write a new top-level area. See praktika/docs/s3-layout.md.
+        _RUNNER_DATA_PREFIXES = ("PRs", "REFs", "ci_cache")
         _PROJECT_S3_PREFIXES = list(
             dict.fromkeys(
                 f"{{bucket}}/{{prefix}}/*"

@@ -130,14 +130,15 @@ _RUNNER_ALLOWED_SECRETS = []
 # authorization (event_type + repo_snapshot_key gate the live-head / fork checks).
 # runs/ is granted read-only below so runners can still poll state.json. Enumerated
 # (not whole-bucket / allow_all) so the trust boundary is visible here. Per-job
-# output goes under job-data/ (see praktika.orchestrator.state.JOB_DATA_S3_PREFIX).
-# Untrusted pr-* pools are additionally denied *write* to the trusted REFs/ tier
-# (and trusted pools denied PRs/) by the per-pool trust Deny below. Bare bucket
-# names are namespaced to praktika-artifacts-eu-north-1 by the deploy sweep.
+# output nests under the run's tier (PRs/|REFs//job-data/<run_id>/, see
+# praktika.orchestrator.state.JOB_DATA_S3_PREFIX), so it is covered by the PRs//REFs/
+# grants below AND by the per-pool trust Deny: untrusted pr-* pools are denied
+# *write* to the trusted REFs/ tier (and trusted pools denied PRs/), which also
+# stops a job forging another TIER's final.json. Bare bucket names are namespaced
+# to praktika-artifacts-eu-north-1 by the deploy sweep.
 _RUNNER_ALLOWED_S3_PREFIXES = [
-    "artifacts-eu-north-1/PRs",       # PR report tree + repo-snapshot + merge-base-pin
-    "artifacts-eu-north-1/REFs",      # push report tree + repo-snapshot
-    "artifacts-eu-north-1/job-data",  # per-job final.json / heartbeat.json / controller.log
+    "artifacts-eu-north-1/PRs",       # PR report tree + repo-snapshot + merge-base-pin + job-data
+    "artifacts-eu-north-1/REFs",      # push report tree + repo-snapshot + job-data
     "artifacts-eu-north-1/ci_cache",  # cache success records + submodule archives
 ]
 # Trusted control plane — runners poll state.json; read-only, never write.

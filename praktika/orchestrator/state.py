@@ -140,10 +140,12 @@ WAIT_POLL_INTERVAL_S = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
 MAX_RERUNS_PER_JOB = int(getattr(Settings, "MAX_RERUNS_PER_JOB", 5) or 5)
 
 
-# Top-level S3 prefix for the UNTRUSTED data plane (per-job final.json +
-# heartbeat.json written by job runners). Kept separate from the trusted
-# runs/<run_id>/ control plane so the runner IAM role can be scoped to write
-# here with only read on runs/. Must match job_runner.JOB_DATA_S3_PREFIX.
+# S3 path segment for the UNTRUSTED data plane (per-job final.json + heartbeat.json
+# written by job runners). Nested under the run's trust tier as
+# <PRs|REFs>/job-data/<run_id>/... (see _job_data_s3_prefix), so the existing
+# PRs/*//REFs/* trust Denys partition it and the runner role never needs a
+# standalone job-data grant or write to the trusted runs/ control plane. Must match
+# job_runner.JOB_DATA_S3_PREFIX.
 JOB_DATA_S3_PREFIX = "job-data"
 
 
@@ -1151,8 +1153,8 @@ class WorkflowState:
         #                          not be able to forge these, since the rerun
         #                          handler trusts state.json (event_type,
         #                          repo_snapshot_key) for its authorization path.
-        #   job-data/<run_id>/<job>/… — UNTRUSTED data plane. final.json +
-        #                          heartbeat.json, written by the job runner that
+        #   <PRs|REFs>/job-data/<run_id>/<job>/… — UNTRUSTED data plane. final.json
+        #                          + heartbeat.json, written by the job runner that
         #                          executes (possibly untrusted PR) code. See
         #                          _final_state_s3_key / _heartbeat_s3_key and the
         #                          mirror in job_runner._member_task.
@@ -1166,10 +1168,16 @@ class WorkflowState:
 
         self._cancel_s3_bucket = Settings.S3_ARTIFACT_BUCKET
         self._runs_s3_prefix = f"runs/{self._run_id}"
-        # Untrusted per-job output lives under a separate top-level prefix (kept
-        # in sync with job_runner._member_task) so the runner role can be granted
-        # write here while holding only read on runs/.
-        self._job_data_s3_prefix = f"{JOB_DATA_S3_PREFIX}/{self._run_id}"
+        # Untrusted per-job output is NESTED under the run's trust tier (PRs/ for a
+        # PR run, REFs/ for a push/trusted run), so the existing per-pool trust
+        # Denys on PRs/* and REFs/* also partition job output: an untrusted pr-*
+        # runner cannot write a trusted run's final.json/environment (only PR->PR,
+        # which is accepted). The tier mirrors the report prefix
+        # (_Environment.get_s3_prefix_static): PRs when there is a pr_number, else
+        # REFs. Kept in sync with job_runner._member_task via the job_data_s3_prefix
+        # carried on the dispatched task.
+        _tier = "PRs" if self._pr_number else "REFs"
+        self._job_data_s3_prefix = f"{_tier}/{JOB_DATA_S3_PREFIX}/{self._run_id}"
         self._cancel_s3_key = f"{self._runs_s3_prefix}/cancel"
         self._cancel_request_s3_key = f"{self._runs_s3_prefix}/cancel-request"
         # Persisted DAG snapshot (per-job status/check_id + environment +
@@ -2821,6 +2829,10 @@ class WorkflowState:
             "heartbeat_interval_s": HEARTBEAT_INTERVAL_S,
             "final_state_s3_bucket": self._cancel_s3_bucket,
             "final_state_s3_key": self._final_state_s3_key(job_state.name),
+            # Tier-nested untrusted data-plane base (PRs/|REFs//job-data/<run_id>);
+            # job_runner._member_task builds per-member keys from it so a chain's
+            # members land under the same trust tier the orchestrator reads.
+            "job_data_s3_prefix": self._job_data_s3_prefix,
             "check_run_id": job_state.check.id if job_state.check else None,
             "rerun_count": job_state.rerun_count,
             "run_attempt_started_at": job_state.run_attempt_started_at,

@@ -53,7 +53,7 @@ def _make_state(s3, statuses, always_run=()):
     state._cancel_s3_bucket = "test-bucket"
     state._run_id = "run42"
     state._runs_s3_prefix = "runs/run42"
-    state._job_data_s3_prefix = "job-data/run42"
+    state._job_data_s3_prefix = "PRs/job-data/run42"
     state._state_s3_key = "runs/run42/state.json"
     state._rerun_request_prefix = "runs/run42/rerun-request/"
     state._repo = "owner/repo"
@@ -195,12 +195,12 @@ def test_apply_rerun_resets_successful_always_run_downstream():
 
 def test_reset_deletes_stale_final_json_and_heartbeat():
     s3 = _FakeS3()
-    s3.put_object("test-bucket", "job-data/run42/A/final.json", b"{}")
-    s3.put_object("test-bucket", "job-data/run42/A/heartbeat.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/A/final.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/A/heartbeat.json", b"{}")
     state = _make_state(s3, {"A": JobStatus.FAILURE, "B": JobStatus.SUCCESS, "C": JobStatus.SUCCESS})
     state.apply_rerun(["A"])
-    assert ("test-bucket", "job-data/run42/A/final.json") not in s3.store
-    assert ("test-bucket", "job-data/run42/A/heartbeat.json") not in s3.store
+    assert ("test-bucket", "PRs/job-data/run42/A/final.json") not in s3.store
+    assert ("test-bucket", "PRs/job-data/run42/A/heartbeat.json") not in s3.store
 
 
 def test_snapshot_roundtrip():
@@ -311,7 +311,7 @@ def test_reset_job_not_reset_when_final_delete_fails():
     # If the stale final.json can't be removed, the job must NOT be reset (else a
     # stale completion finishes the new attempt without it running).
     s3 = _DenyDeleteS3("final.json")
-    s3.put_object("test-bucket", "job-data/run42/A/final.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/A/final.json", b"{}")
     state = _make_state(s3, {"A": JobStatus.FAILURE, "B": JobStatus.SUCCESS, "C": JobStatus.SUCCESS})
     reset, _failed = state.apply_rerun(["A"])
     assert reset == set()
@@ -323,7 +323,7 @@ def test_sweep_rerun_retains_request_when_reset_fails():
     # A request whose job could not be reset (stale final.json delete failed)
     # must be RETAINED for the next sweep, not silently consumed.
     s3 = _DenyDeleteS3("final.json")
-    s3.put_object("test-bucket", "job-data/run42/A/final.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/A/final.json", b"{}")
     s3.put_object(
         "test-bucket", "runs/run42/rerun-request/d1.json", json.dumps({"jobs": ["A"]}).encode()
     )
@@ -338,8 +338,8 @@ def test_sweep_rerun_consumes_good_request_retains_failed():
     # With two independent requests, the one whose job reset is consumed; the one
     # whose job could not be reset is retained.
     s3 = _DenyDeleteS3("A/final.json")  # only A's final.json delete is denied
-    s3.put_object("test-bucket", "job-data/run42/A/final.json", b"{}")
-    s3.put_object("test-bucket", "job-data/run42/B/final.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/A/final.json", b"{}")
+    s3.put_object("test-bucket", "PRs/job-data/run42/B/final.json", b"{}")
     s3.put_object(
         "test-bucket", "runs/run42/rerun-request/dA.json", json.dumps({"jobs": ["A"]}).encode()
     )
@@ -361,11 +361,11 @@ def test_seed_from_snapshot_reloads_terminal_job_results():
     s3 = _FakeS3()
     src = _make_state(s3, {"A": JobStatus.SUCCESS, "B": JobStatus.FAILURE, "C": JobStatus.PENDING})
     s3.put_object(
-        "test-bucket", "job-data/run42/A/final.json",
+        "test-bucket", "PRs/job-data/run42/A/final.json",
         json.dumps({"result": {"name": "A", "status": "OK", "ext": {}}}).encode(),
     )
     s3.put_object(
-        "test-bucket", "job-data/run42/B/final.json",
+        "test-bucket", "PRs/job-data/run42/B/final.json",
         json.dumps({"result": {"name": "B", "status": "FAIL", "ext": {}}}).encode(),
     )
     src.save_snapshot(finalized=True)

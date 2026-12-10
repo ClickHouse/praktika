@@ -641,9 +641,10 @@ _DEP_SUCCESS_STATUSES = {"success", "skipped"}
 _DEP_FAIL_STATUSES = {"failure", "cancelled", "error", "dropped"}
 
 
-# Untrusted data-plane prefix for per-job output (final.json + heartbeat.json).
-# Mirrors state.JOB_DATA_S3_PREFIX so member keys match the orchestrator's reads
-# byte-for-byte. Kept separate from the trusted runs/<run_id>/ control plane.
+# Untrusted data-plane segment for per-job output (final.json + heartbeat.json),
+# nested under the run's trust tier (<PRs|REFs>/job-data/...). Used only as the
+# fallback base in _member_task; the real tier-nested prefix arrives on the task as
+# job_data_s3_prefix. Mirrors state.JOB_DATA_S3_PREFIX so keys match byte-for-byte.
 JOB_DATA_S3_PREFIX = "job-data"
 
 
@@ -978,10 +979,14 @@ def _member_task(task, member_name, run_id, bucket, carried_env):
     norm = _normalize_job_name_for_s3(member_name)
     member_task = dict(task)
     member_task["job_name"] = member_name
+    # Tier-nested base (PRs/|REFs//job-data/<run_id>) from the head task; fall back
+    # to the un-tiered prefix only for a pre-tier-nest task. Must stay byte-for-byte
+    # equal to the orchestrator's _job_data_s3_prefix so its reads find these keys.
+    job_data_prefix = task.get("job_data_s3_prefix") or f"{JOB_DATA_S3_PREFIX}/{run_id}"
     member_task["heartbeat_s3_bucket"] = bucket
-    member_task["heartbeat_s3_key"] = f"{JOB_DATA_S3_PREFIX}/{run_id}/{norm}/heartbeat.json"
+    member_task["heartbeat_s3_key"] = f"{job_data_prefix}/{norm}/heartbeat.json"
     member_task["final_state_s3_bucket"] = bucket
-    member_task["final_state_s3_key"] = f"{JOB_DATA_S3_PREFIX}/{run_id}/{norm}/final.json"
+    member_task["final_state_s3_key"] = f"{job_data_prefix}/{norm}/final.json"
     member_task["check_run_id"] = None
     if carried_env is not None:
         member_task["environment"] = carried_env

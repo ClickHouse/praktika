@@ -8,7 +8,7 @@ is the same bucket (`S3_REPORT_BUCKET == S3_ARTIFACT_BUCKET`).
 Below, variables are written as `<…>`; everything else is a fixed prefix. The
 bucket is whole-bucket public-read (`s3:GetObject` on `*`), and lifecycle rules
 expire the *ephemeral* prefixes (`RETENTION_PREFIXES`: `PRs/`, `REFs/`, `runs/`,
-`job-data/`, `ci_cache/`, …) after `retention_days`, while root objects and `packages/` are kept
+`ci_cache/`, …) after `retention_days`, while root objects and `packages/` are kept
 forever. The repo-snapshot sub-prefixes (`{PRs,REFs}/repo-snapshot/v1/`) have their
 own **short** retention (a few days — `SHORT_RETENTION_PREFIXES`) since the archives
 are large and consumed within minutes of creation; S3 applies the earliest-expiring
@@ -67,19 +67,27 @@ must **not** have write to `runs/`.
 | `runs/<run_id>/resume.lock` | Rerun/resume mutex (claimed by the lambda, released by the orchestrator/controller workflow role). |
 | `runs/<run_id>/rerun-request/…` | Pending rerun requests. |
 
-### `job-data/<run_id>/<Job_Name>/…` — UNTRUSTED data plane
+### `<PRs|REFs>/job-data/<run_id>/<Job_Name>/…` — UNTRUSTED data plane
 
 Written by the **job runner** (`ROLE_RUNNER`) that executes possibly-untrusted PR
-code. The runner IAM role is scoped to write *here* (and read-only on `runs/`).
+code. **Nested under the run's trust tier** (`PRs/` for a PR run, `REFs/` for a
+push/trusted run, mirroring the report prefix), so the per-pool trust Denys that
+already guard `PRs/*`//`REFs/*` also partition job output: an untrusted `pr-*`
+runner is denied *write* to `REFs/`, so it cannot forge a trusted run's
+`final.json`/environment. Cross-run forgery *within the same tier* (PR→PR) is
+accepted — a job result is untrusted input, never an authorization signal. The
+runner role writes via its existing `PRs/`//`REFs/` grants (no separate
+`job-data/` grant) and is read-only on `runs/`.
 
 | Key | Purpose |
 |---|---|
-| `job-data/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
-| `job-data/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
-| `job-data/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); key derived from `final.json`'s directory. Linked on that job's result when `praktika_debug`. |
+| `<tier>/job-data/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
+| `<tier>/job-data/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
+| `<tier>/job-data/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); key derived from `final.json`'s directory. Linked on that job's result when `praktika_debug`. |
 
-Note `<Job_Name>` here keeps spaces replaced by underscores but is otherwise the
-job name (distinct from the report tree's `<norm_job>`).
+`<tier>` is `PRs` or `REFs`. `<Job_Name>` keeps spaces replaced by underscores but
+is otherwise the job name (distinct from the report tree's `<norm_job>`). Retention
+rides the `PRs/`//`REFs/` tier rules — no separate `job-data/` lifecycle rule.
 
 ## CI cache (`Settings.CACHE_S3_PATH = ci_cache`, `Settings.CACHE_VERSION = 2`)
 
