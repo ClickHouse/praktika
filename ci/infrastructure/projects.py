@@ -152,6 +152,7 @@ _UNTRUSTED_RUNNER_S3_PREFIXES_READONLY = [
 _TRUSTED_RUNNER_S3_PREFIXES = [
     "artifacts-eu-north-1/REFs",      # trusted report tree + snapshot + job-data
     "artifacts-eu-north-1/ci_cache",  # shared cache records + submodule archives
+    "artifacts-eu-north-1/packages",  # Publish wheel / Publish controller wheel uploads
 ]
 _TRUSTED_RUNNER_S3_PREFIXES_READONLY = [
     "artifacts-eu-north-1/runs",      # poll state.json
