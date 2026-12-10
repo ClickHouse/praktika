@@ -39,6 +39,27 @@ def _classify_aws_error(e, message):
     return SecretFetchFailed(f"{message}: {e}")
 
 
+def _extract_secret_json_value(secret_string, root, key):
+    """Return the non-empty string at ``key`` in a JSON-object secret blob.
+
+    One broad guard on purpose: anything that isn't a plain, non-empty string
+    becomes ``SecretMisconfigured`` — invalid JSON, a non-object top level
+    (``[]``/``null`` -> ``TypeError``), a missing key, or an empty/null/non-string
+    value. That leaves no parse/extract edge case un-handled, so both the single
+    and batched accessors stay a one-liner."""
+    try:
+        value = json.loads(secret_string)[key]
+    except Exception as e:
+        raise SecretMisconfigured(
+            f"Secret [{root}] is missing key [{key}] or is not a valid JSON object: {e}"
+        ) from e
+    if not isinstance(value, str) or not value:
+        raise SecretMisconfigured(
+            f"Secret [{root}] key [{key}] is empty or not a string value"
+        )
+    return value
+
+
 class Secret:
 
     class Type:
@@ -166,12 +187,7 @@ class Secret:
             if not secret_string:
                 raise SecretMisconfigured(f"Empty value for secret [{name}]")
             if secret_key_name:
-                try:
-                    return json.loads(secret_string)[secret_key_name]
-                except (json.JSONDecodeError, KeyError) as e:
-                    raise SecretMisconfigured(
-                        f"Secret [{name}] is missing key [{secret_key_name}] or is not valid JSON: {e}"
-                    ) from e
+                return _extract_secret_json_value(secret_string, name, secret_key_name)
             return secret_string
 
         def get_aws_ssm_secrets_batched(self):
@@ -209,24 +225,15 @@ class Secret:
                 secret_string = res.get("SecretString", "")
                 if not secret_string:
                     raise SecretMisconfigured(f"Empty value for secret [{root}]")
-                keys = [parsed[idx][1] for idx in indices]
-                # Only parse JSON when at least one entry requests a specific key;
-                # keyless requests return the raw secret string to stay compatible
-                # with non-JSON secrets.
-                try:
-                    secret_data = (
-                        json.loads(secret_string)
-                        if any(k is not None for k in keys)
-                        else None
+                # Keyed entries validate+extract via the shared helper; keyless
+                # entries return the raw (already non-empty) secret string, so a
+                # root requested without any key never needs to be valid JSON.
+                for idx, key in zip(indices, [parsed[idx][1] for idx in indices]):
+                    results[idx] = (
+                        _extract_secret_json_value(secret_string, root, key)
+                        if key is not None
+                        else secret_string
                     )
-                    for idx, key in zip(indices, keys):
-                        results[idx] = (
-                            secret_data[key] if key is not None else secret_string
-                        )
-                except (json.JSONDecodeError, KeyError) as e:
-                    raise SecretMisconfigured(
-                        f"Secret [{root}] is missing a requested key or is not valid JSON: {e}"
-                    ) from e
 
             return results
 
