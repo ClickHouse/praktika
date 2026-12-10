@@ -87,7 +87,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv contents (_runtime_prebuilt_venvs) or
     # the baked controller component (_praktika_controller_component).
-    recipe_version = "1.0.30"
+    recipe_version = "1.0.31"
 
     return [
         Components.create_awslinux_image_builder_config(
@@ -122,28 +122,39 @@ _RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_DOCKER_REGISTRY,
 ]
 _RUNNER_ALLOWED_SECRETS = []
-# Runner instance roles get read+write on the artifact bucket's DATA prefixes
-# only — NOT the trusted run-control plane (runs/<run_id>/: state.json, cancel,
-# cancel-request, rerun-request/, resume.lock), which belongs to the
-# workflow-orchestrator role + webhook lambda. A job runner must not be able to
-# overwrite ANOTHER run's state.json: the partial-rerun handler trusts it for PR
-# authorization (event_type + repo_snapshot_key gate the live-head / fork checks).
-# runs/ is granted read-only below so runners can still poll state.json. Enumerated
-# (not whole-bucket / allow_all) so the trust boundary is visible here. Per-job
-# output nests under the run's tier (PRs/|REFs//job-data/<run_id>/, see
-# praktika.orchestrator.state.JOB_DATA_S3_PREFIX), so it is covered by the PRs//REFs/
-# grants below AND by the per-pool trust Deny: untrusted pr-* pools are denied
-# *write* to the trusted REFs/ tier (and trusted pools denied PRs/), which also
-# stops a job forging another TIER's final.json. Bare bucket names are namespaced
-# to praktika-artifacts-eu-north-1 by the deploy sweep.
-_RUNNER_ALLOWED_S3_PREFIXES = [
-    "artifacts-eu-north-1/PRs",       # PR report tree + repo-snapshot + merge-base-pin + job-data
-    "artifacts-eu-north-1/REFs",      # push report tree + repo-snapshot + job-data
-    "artifacts-eu-north-1/ci_cache",  # cache success records + submodule archives
+# Per-trust-tier runner S3 scopes, as positive allow-lists (no Deny carve-outs):
+# a tier simply isn't granted what it must not touch, so the boundary reads off
+# these lists directly.
+#
+#   - Untrusted (pr-*) pools run fork PR code: WRITE their own PRs/ tier + the
+#     shared ci_cache; READ-ONLY the trusted REFs/ tier (to restore trusted
+#     snapshots/cache) and runs/ (poll state.json). No REFs write -> can't poison a
+#     trusted run, including its REFs/job-data/ output.
+#   - Trusted (non-pr-*) pools run push/main: WRITE REFs/ + ci_cache; READ-ONLY
+#     runs/. No PRs/ grant -> never consume untrusted artifacts (best-effort only:
+#     the bucket is public-read for the report viewer, so an unsigned request can
+#     still fetch a PR object — defense-in-depth, not a hard confidentiality line).
+#
+# runs/<run_id>/ (state.json, cancel, rerun-request/, resume.lock) is the
+# workflow-orchestrator + lambda control plane; runners only READ it, so a job can't
+# forge the state.json the partial-rerun handler trusts. Per-job output nests under
+# the run's tier (PRs/|REFs//job-data/<run_id>/, see
+# praktika.orchestrator.state.JOB_DATA_S3_PREFIX), so these tier grants cover it.
+# Bare bucket names are namespaced to praktika-artifacts-eu-north-1 by the deploy sweep.
+_UNTRUSTED_RUNNER_S3_PREFIXES = [
+    "artifacts-eu-north-1/PRs",       # own (untrusted) report tree + snapshot + merge-base-pin + job-data
+    "artifacts-eu-north-1/ci_cache",  # shared cache records + submodule archives
 ]
-# Trusted control plane — runners poll state.json; read-only, never write.
-_RUNNER_ALLOWED_S3_PREFIXES_READONLY = [
-    "artifacts-eu-north-1/runs",
+_UNTRUSTED_RUNNER_S3_PREFIXES_READONLY = [
+    "artifacts-eu-north-1/REFs",      # read trusted snapshots/cache for restore
+    "artifacts-eu-north-1/runs",      # poll state.json
+]
+_TRUSTED_RUNNER_S3_PREFIXES = [
+    "artifacts-eu-north-1/REFs",      # trusted report tree + snapshot + job-data
+    "artifacts-eu-north-1/ci_cache",  # shared cache records + submodule archives
+]
+_TRUSTED_RUNNER_S3_PREFIXES_READONLY = [
+    "artifacts-eu-north-1/runs",      # poll state.json
 ]
 _RUNNER_ALLOW_ALL_SSM_PARAMETERS = False
 _RUNNER_ALLOW_ALL_SECRETS = False
@@ -169,41 +180,6 @@ def _runner_user_data(controller_update_cmd: str) -> str:
     )
 
 
-# OSS trust boundary: the bucket-wide runner grant is carved back per pool so
-# untrusted pr-* pools can't WRITE the trusted REFs/* tier (no poisoning) and
-# trusted pools can't WRITE the untrusted PRs/* tier. The WRITE denies are the
-# enforced integrity boundary. The trusted no-READ of PRs/* is only best-effort:
-# the bucket is public-read (for the report viewer), so a trusted job could still
-# fetch a PR object via an unsigned request that bypasses this identity-policy
-# Deny — treat it as defense-in-depth, not a hard confidentiality boundary.
-# Snapshots nest under these prefixes, so one per-tier rule covers both. Bare
-# bucket names are namespaced to praktika-artifacts-eu-north-1 by the deploy sweep.
-_UNTRUSTED_DENY_WRITE_TRUSTED_STATEMENT = {
-    "Sid": "DenyUntrustedWriteToTrusted",
-    "Effect": "Deny",
-    "Action": [
-        "s3:PutObject",
-        "s3:PutObjectTagging",
-        "s3:DeleteObject",
-        "s3:AbortMultipartUpload",
-    ],
-    "Resource": "arn:aws:s3:::artifacts-eu-north-1/REFs/*",
-}
-_TRUSTED_DENY_ACCESS_UNTRUSTED_STATEMENT = {
-    "Sid": "DenyTrustedAccessToUntrusted",
-    "Effect": "Deny",
-    "Action": [
-        "s3:GetObject",
-        "s3:GetObjectTagging",
-        "s3:PutObject",
-        "s3:PutObjectTagging",
-        "s3:DeleteObject",
-        "s3:AbortMultipartUpload",
-    ],
-    "Resource": "arn:aws:s3:::artifacts-eu-north-1/PRs/*",
-}
-
-
 def _runner_pool(
     name: str,
     instance_type: str,
@@ -222,14 +198,16 @@ def _runner_pool(
     # its log stream. Off by default: custom metrics are billed per metric.
     if host_metrics:
         ext["host_metrics"] = True
-    # Append (don't replace) so pools that already carry ext statements (e.g. the
-    # bedrock pool) keep them.
-    trust_deny = (
-        _UNTRUSTED_DENY_WRITE_TRUSTED_STATEMENT
+    # Pick the per-trust-tier S3 scopes (positive allow-lists; see the constants
+    # above). Untrusted pr-* pools write their own PRs/ tier, trusted pools write
+    # REFs/ — so an untrusted runner simply has no grant to write a trusted run's
+    # artifacts (incl. its REFs/job-data/ output). No Deny statements needed.
+    s3_rw = _UNTRUSTED_RUNNER_S3_PREFIXES if untrusted else _TRUSTED_RUNNER_S3_PREFIXES
+    s3_ro = (
+        _UNTRUSTED_RUNNER_S3_PREFIXES_READONLY
         if untrusted
-        else _TRUSTED_DENY_ACCESS_UNTRUSTED_STATEMENT
+        else _TRUSTED_RUNNER_S3_PREFIXES_READONLY
     )
-    ext["iam_statements"] = list(ext.get("iam_statements", [])) + [trust_deny]
     # Praktika is developed in this repo, so by default these pools install
     # Praktika at run time from each run's own checkout (`runtime_source="."`)
     # instead of the AMI-baked version — a PR's Praktika changes are tested by
@@ -252,8 +230,8 @@ def _runner_pool(
         image_builder=_IMAGE_BUILDERS_BY_NAME[image_builder],
         allowed_ssm_parameters=list(_RUNNER_ALLOWED_SSM_PARAMETERS),
         allowed_secrets=list(_RUNNER_ALLOWED_SECRETS),
-        allowed_s3_prefixes=list(_RUNNER_ALLOWED_S3_PREFIXES),
-        allowed_s3_prefixes_readonly=list(_RUNNER_ALLOWED_S3_PREFIXES_READONLY),
+        allowed_s3_prefixes=list(s3_rw),
+        allowed_s3_prefixes_readonly=list(s3_ro),
         allow_all_ssm_parameters=_RUNNER_ALLOW_ALL_SSM_PARAMETERS,
         allow_all_secrets=_RUNNER_ALLOW_ALL_SECRETS,
         allow_all_s3_prefixes=_RUNNER_ALLOW_ALL_S3_PREFIXES,
