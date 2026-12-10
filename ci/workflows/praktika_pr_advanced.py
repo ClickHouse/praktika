@@ -170,7 +170,7 @@ workflow = Workflow.Config(
             runs_on=[RunnerLabels.SMALL_ARM_BEDROCK],
             command=(
                 "python3 -m praktika review --provider bedrock-openai "
-                "--model global.openai.gpt-5.6-sol --reasoning-effort high "
+                "--model global.openai.gpt-6.1-sol --reasoning-effort high "
                 "--prompt ./ci/prompts/code_review.md --fail-for-draft-pr "
                 "--fail-on-blocking --enable-approve"
             ),

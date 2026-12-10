@@ -504,6 +504,7 @@ def _build_push_workflow(payload, event_ts):
         "event_ts": event_ts,
         "head_ref": branch,
         "head_sha": head_sha,
+        "before": payload.get("before", ""),
         "repo": payload.get("repository", {}).get("full_name", ""),
         "sender": payload.get("sender", {}).get("login", ""),
     }

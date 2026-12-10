@@ -15,7 +15,7 @@ class ImageBuilder:
     class PrebuiltVenv:
         name: str
         packages: List[str] = field(default_factory=list)
-        python: str = "python3.12"
+        python: str = "python3"
         path: str = ""
         version: str = ""
         description: str = ""
@@ -180,7 +180,7 @@ class ImageBuilder:
                         f"prebuilt_venvs entries must have name for ImageBuilder '{self.name}'"
                     )
                 path = venv.path or f"/opt/praktika/base-venvs/{venv.name}"
-                python = venv.python or "python3.12"
+                python = venv.python or "python3"
                 commands = [
                     f"mkdir -p {shlex.quote(path.rsplit('/', 1)[0] if '/' in path else '.')}",
                     f"if [ ! -x {shlex.quote(path)}/bin/python ]; then {shlex.quote(python)} -m venv {shlex.quote(path)}; fi",

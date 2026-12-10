@@ -129,9 +129,6 @@ def _get_workflows(
                 print(f"Skip [{py_file.name}]")
         except Exception:
             pass
-            # print(
-            #     f"WARNING: Failed to add WORKFLOWS config from [{module_name}], exception [{e}]"
-            # )
     if not res:
         if isinstance(_load_errors_out, list) and _load_errors_out:
             # Every workflow file failed to import (e.g. a pool on an older baked

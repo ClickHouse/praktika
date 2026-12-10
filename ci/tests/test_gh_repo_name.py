@@ -67,6 +67,7 @@ def test_changed_and_added_files_share_cached_github_response(monkeypatch):
             "sha": "abc123",
             "pr_number": 42,
             "is_merge_queue_event": False,
+            "is_push_event": False,
             "linked_pr_number": 0,
         },
     )()

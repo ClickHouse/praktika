@@ -35,10 +35,10 @@ def _setup_component(name: str, *, with_docker: bool):
         # AL2023 ships curl-minimal, but Git-related dependencies can require
         # full curl. Allow dnf to replace the minimal package so Python does
         # not get skipped by a curl/curl-minimal solver conflict.
-        "dnf install -y --allowerasing python3.12 python3.12-pip git jq unzip",
+        "dnf install -y --allowerasing python3.13 python3.13-pip git jq unzip",
         "cd /tmp && curl -fsSL \"https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip\" -o awscliv2.zip && unzip -q awscliv2.zip && ./aws/install && rm -rf awscliv2.zip aws",
         "dnf install -y amazon-cloudwatch-agent",
-        "ln -sf /usr/bin/python3.12 /usr/local/bin/python3",
+        "ln -sf /usr/bin/python3.13 /usr/local/bin/python3",
         "curl -fsSL https://cli.github.com/packages/rpm/gh-cli.repo -o /etc/yum.repos.d/gh-cli.repo",
         "dnf install -y gh",
     ]
@@ -81,8 +81,16 @@ def _ubuntu_setup_component(name: str, *, with_docker: bool):
         "systemctl stop apt-daily.service apt-daily-upgrade.service || true",
         "DEBIAN_FRONTEND=noninteractive apt-get purge -y unattended-upgrades || true",
         "apt-get update",
-        "DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends apt-transport-https at atop binfmt-support build-essential ca-certificates curl git gnupg jq lsb-release moreutils pigz python3-dev python3-pip python3.12 python3.12-venv qemu-user-static ripgrep unzip wget zstd",
-        "ln -sf /usr/bin/python3.12 /usr/local/bin/python3",
+        # Ubuntu 26.04 (resolute) ships Python 3.14 as the system python3, which
+        # satisfies praktika's requires-python >= 3.13 natively -- no PPA needed.
+        # No qemu-user-static: each arch builds on its native runner pool and the
+        # per-arch images are merged into a multi-arch manifest (see praktika/docker.py),
+        # so there is no cross-arch emulation. It is also a virtual package on 26.04.
+        "DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends apt-transport-https at atop binfmt-support build-essential ca-certificates curl git gnupg jq lsb-release moreutils pigz python3-dev python3-pip python3-venv ripgrep unzip wget zstd",
+        # Keep /usr/local/bin/python3 pointed at the distro interpreter so the shared
+        # controller-runtime and base-venv components (which call plain `python3`)
+        # resolve identically on Ubuntu and AL2023.
+        "ln -sf /usr/bin/python3 /usr/local/bin/python3",
         "mkdir -p -m 755 /etc/apt/keyrings /etc/apt/sources.list.d",
         "out=$(mktemp) && wget -nv -O$out https://cli.github.com/packages/githubcli-archive-keyring.gpg && cat $out > /etc/apt/keyrings/githubcli-archive-keyring.gpg && rm -f $out",
         "chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg",
@@ -153,9 +161,10 @@ def _controller_runtime_component(
         "description": "Install Praktika controller runtime dependencies into the image",
         "commands": [
             "mkdir -p /opt/praktika /opt/praktika/work",
-            f"python3.12 -m pip install boto3 pyjwt cryptography requests{pip_args}",
-            f"python3.12 -m pip install{controller_pip_args} {controller_package}{pip_args}",
-            "ln -sf /usr/bin/python3.12 /usr/local/bin/python3",
+            # Plain `python3` resolves via /usr/local/bin/python3, pinned per distro
+            # in the setup component (AL2023 -> 3.13 from dnf, Ubuntu -> 3.14 native).
+            f"python3 -m pip install boto3 pyjwt cryptography requests{pip_args}",
+            f"python3 -m pip install{controller_pip_args} {controller_package}{pip_args}",
         ],
     }
 
@@ -444,10 +453,10 @@ def _image_test_component(
         "git --version",
         "gh --version",
         "jq --version",
-        "python3.12 --version",
-        "python3.12 -m pip --version",
-        "python3.12 -m pip show praktika-controller",
-        'python3.12 -c "import boto3, jwt, cryptography, requests"',
+        "python3 --version",
+        "python3 -m pip --version",
+        "python3 -m pip show praktika-controller",
+        'python3 -c "import boto3, jwt, cryptography, requests"',
         # Verify the fast-mount flags, but only on ext2/3/4 roots -- the bake is a
         # no-op on XFS (AL2023), where tune2fs cannot run and these options do not
         # exist, so an unguarded `tune2fs -l` would fail the build there. We read
@@ -541,13 +550,13 @@ def create_ubuntu_image_builder_config(
     family = (instance_types[0] if instance_types else "").split(".")[0]
     is_arm = family.endswith("g")
     if is_arm:
-        from .configs import resolve_ubuntu_24_04_arm64_ami
+        from .configs import resolve_ubuntu_26_04_arm64_ami
 
-        parent_image_resolver = resolve_ubuntu_24_04_arm64_ami
+        parent_image_resolver = resolve_ubuntu_26_04_arm64_ami
     else:
-        from .configs import resolve_ubuntu_24_04_x86_64_ami
+        from .configs import resolve_ubuntu_26_04_x86_64_ami
 
-        parent_image_resolver = resolve_ubuntu_24_04_x86_64_ami
+        parent_image_resolver = resolve_ubuntu_26_04_x86_64_ami
 
     return ImageBuilder.Config(
         name=name,

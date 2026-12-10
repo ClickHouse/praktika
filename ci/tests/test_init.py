@@ -332,14 +332,24 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
         cloud.github_token_minters[0].permissions
         == EXPECTED_GITHUB_TOKEN_MINTER_PERMISSIONS
     )
+    # Runners get read+write on the bucket's DATA prefixes only; the trusted
+    # control plane (runs/) is read-only and allow_all_s3_prefixes stays off, so a
+    # job runner can't overwrite another run's state.json. See project_init.py.
     assert {tuple(pool.allowed_s3_prefixes) for pool in cloud.runner_pools} == {
-        (f"{project_slug}-artifacts-us-east-1/*",)
+        (
+            f"{project_slug}-artifacts-us-east-1/PRs/*",
+            f"{project_slug}-artifacts-us-east-1/REFs/*",
+            f"{project_slug}-artifacts-us-east-1/ci_cache/*",
+        )
+    }
+    assert {tuple(pool.allowed_s3_prefixes_readonly) for pool in cloud.runner_pools} == {
+        (f"{project_slug}-artifacts-us-east-1/runs/*",)
     }
     assert {tuple(pool.allowed_ssm_parameters) for pool in cloud.runner_pools} == {()}
     assert {tuple(pool.allowed_secrets) for pool in cloud.runner_pools} == {()}
     assert all(pool.allow_all_ssm_parameters for pool in cloud.runner_pools)
     assert all(pool.allow_all_secrets for pool in cloud.runner_pools)
-    assert all(pool.allow_all_s3_prefixes for pool in cloud.runner_pools)
+    assert not any(pool.allow_all_s3_prefixes for pool in cloud.runner_pools)
     assert all(pool.allow_ssm_debug is False for pool in cloud.runner_pools)
     assert set(builders_by_arch) == {"arm64", "x86_64"}
     assert all(len(builder.inline_components) == 4 for builder in cloud.image_builders)

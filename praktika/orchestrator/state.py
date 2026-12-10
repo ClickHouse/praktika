@@ -93,7 +93,7 @@ def _queue_prefix():
 
 
 # Job liveness — S3-based heartbeat (see roadmap). The job agent posts
-# ``heartbeat.json`` under ``runs/<run_id>/<job>/`` every
+# ``heartbeat.json`` under ``job-data/<run_id>/<job>/`` every
 # ``HEARTBEAT_INTERVAL_S``. The orchestrator sweeps dispatched jobs once per
 # wait() cycle and marks them dead under two rules:
 #   - still QUEUED (dispatched but never picked up) AND age since kick >
@@ -138,6 +138,15 @@ WAIT_POLL_INTERVAL_S = int(getattr(Settings, "WAIT_POLL_INTERVAL_S", 2) or 2)
 # stops being re-dispatched once it hits this many re-runs, so it can never loop
 # forever. Generous enough for real manual re-runs.
 MAX_RERUNS_PER_JOB = int(getattr(Settings, "MAX_RERUNS_PER_JOB", 5) or 5)
+
+
+# S3 path segment for the UNTRUSTED data plane (per-job final.json + heartbeat.json
+# written by job runners). Nested under the run's trust tier as
+# <PRs|REFs>/job-data/<run_id>/... (see _job_data_s3_prefix), so the existing
+# PRs/*//REFs/* trust Denys partition it and the runner role never needs a
+# standalone job-data grant or write to the trusted runs/ control plane. Must match
+# job_runner.JOB_DATA_S3_PREFIX.
+JOB_DATA_S3_PREFIX = "job-data"
 
 
 def _normalize_job_name_for_s3(name):
@@ -1133,16 +1142,42 @@ class WorkflowState:
         self._sqs = None
         self._queue_urls = {}
 
-        # Per-run S3 prefix. Lambda → orchestrator cancel flows through S3:
-        # lambda writes either runs/<run_id>/cancel-request (manual UI button)
-        # or a queue-scoped pr/<pr>/cancel-before-<scope> marker (new push,
-        # fan-out to older runs in the same orchestrator scope only);
-        # sweep_cancel polls both. The orchestrator → runners kill flag at
-        # runs/<run_id>/cancel is written by cancel_unfinished_jobs.
+        # Per-run S3 prefixes, split by TRUST so IAM can express the boundary as
+        # a plain prefix scope instead of per-key Deny rules:
+        #
+        #   runs/<run_id>/…      — TRUSTED control plane. state.json, cancel,
+        #                          cancel-request, rerun-request/, resume.lock.
+        #                          Written ONLY by the orchestrator and the
+        #                          webhook lambda; job runners get read-only here
+        #                          (they poll state.json). A compromised job must
+        #                          not be able to forge these, since the rerun
+        #                          handler trusts state.json (event_type,
+        #                          repo_snapshot_key) for its authorization path.
+        #   <PRs|REFs>/job-data/<run_id>/<job>/… — UNTRUSTED data plane. final.json
+        #                          + heartbeat.json, written by the job runner that
+        #                          executes (possibly untrusted PR) code. See
+        #                          _final_state_s3_key / _heartbeat_s3_key and the
+        #                          mirror in job_runner._member_task.
+        #
+        # Lambda → orchestrator cancel flows through the control plane: the lambda
+        # writes runs/<run_id>/cancel-request (manual UI button) or a queue-scoped
+        # pr/<pr>/cancel-before-<scope> marker; sweep_cancel polls both. The
+        # orchestrator → runners kill flag at runs/<run_id>/cancel is written by
+        # cancel_unfinished_jobs.
         from ..settings import Settings
 
         self._cancel_s3_bucket = Settings.S3_ARTIFACT_BUCKET
         self._runs_s3_prefix = f"runs/{self._run_id}"
+        # Untrusted per-job output is NESTED under the run's trust tier (PRs/ for a
+        # PR run, REFs/ for a push/trusted run), so the existing per-pool trust
+        # Denys on PRs/* and REFs/* also partition job output: an untrusted pr-*
+        # runner cannot write a trusted run's final.json/environment (only PR->PR,
+        # which is accepted). The tier mirrors the report prefix
+        # (_Environment.get_s3_prefix_static): PRs when there is a pr_number, else
+        # REFs. Kept in sync with job_runner._member_task via the job_data_s3_prefix
+        # carried on the dispatched task.
+        _tier = "PRs" if self._pr_number else "REFs"
+        self._job_data_s3_prefix = f"{_tier}/{JOB_DATA_S3_PREFIX}/{self._run_id}"
         self._cancel_s3_key = f"{self._runs_s3_prefix}/cancel"
         self._cancel_request_s3_key = f"{self._runs_s3_prefix}/cancel-request"
         # Persisted DAG snapshot (per-job status/check_id + environment +
@@ -1980,6 +2015,9 @@ class WorkflowState:
             # the lambda's rerun handlers and by _orchestrate_resume.
             "event_type": _event.get("type", ""),
             "head_ref": _event.get("head_ref", ""),
+            # Push branch head before the push, so a rerun that recomputes
+            # changed files can still diff `before..head_sha`.
+            "before": _event.get("before", ""),
             # workflow_dispatch inputs (GH_IGNITION) live in a separate per-job
             # file, not the serialized environment, so a resumed dispatch run must
             # re-carry them here or re-dispatched jobs would read defaults via
@@ -2351,11 +2389,13 @@ class WorkflowState:
     # ---------------------------------------------------------- liveness
 
     def _heartbeat_s3_key(self, job_name):
-        return f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
+        return f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/heartbeat.json"
 
     def _final_state_s3_key(self, job_name):
+        # Untrusted data plane (job-runner-written); see _job_data_s3_prefix.
         return (
-            f"{self._runs_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
+            f"{self._job_data_s3_prefix}/{_normalize_job_name_for_s3(job_name)}/final.json"
         )
 
     def sweep_cancel(self):
@@ -2412,7 +2452,7 @@ class WorkflowState:
         """Advance in-flight jobs whose ``final.json`` has landed in S3.
 
         Replaces the SQS ``job_completion`` path: the runner writes
-        ``runs/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
+        ``job-data/<run_id>/<job>/final.json`` with ``{rc, environment, ...}``
         on exit; we read it here and call ``js.finish``. ``finish`` is a
         no-op for non-in-flight jobs, so seeing the same file twice (e.g.
         across orchestrator restart) is harmless. No-op in local mode and
@@ -2743,6 +2783,9 @@ class WorkflowState:
             "head_repo": self._event.get("head_repo", ""),
             "pr_number": self._event.get("pr_number"),
             "head_sha": self._event.get("head_sha", ""),
+            # Push branch head before this push, so the job computing changed
+            # files can diff `before..head_sha` (a push may add several commits).
+            "before": self._event.get("before", ""),
             "snapshot_sha": snapshot_sha,
             "repo_snapshot_key": repo_snapshot_key,
             # Frozen out-of-repo CI config, read once by the controller and pinned
@@ -2786,6 +2829,10 @@ class WorkflowState:
             "heartbeat_interval_s": HEARTBEAT_INTERVAL_S,
             "final_state_s3_bucket": self._cancel_s3_bucket,
             "final_state_s3_key": self._final_state_s3_key(job_state.name),
+            # Tier-nested untrusted data-plane base (PRs/|REFs//job-data/<run_id>);
+            # job_runner._member_task builds per-member keys from it so a chain's
+            # members land under the same trust tier the orchestrator reads.
+            "job_data_s3_prefix": self._job_data_s3_prefix,
             "check_run_id": job_state.check.id if job_state.check else None,
             "rerun_count": job_state.rerun_count,
             "run_attempt_started_at": job_state.run_attempt_started_at,
@@ -3008,11 +3055,11 @@ class WorkflowState:
         """End-of-run hook.
 
         Phase 2b retired the per-run SQS queue, so this is now a no-op.
-        Per-run S3 objects under ``runs/<run_id>/`` (heartbeats, final
-        states, cancel flags) are intentionally left in place — they are
-        useful for debugging and small enough to be cleaned up by the
-        bucket's lifecycle policy rather than by the orchestrator at end
-        of run.
+        Per-run S3 objects — control under ``runs/<run_id>/`` (cancel flags,
+        state) and per-job output under ``job-data/<run_id>/`` (heartbeats,
+        final states) — are intentionally left in place: they are useful for
+        debugging and small enough to be cleaned up by the bucket's lifecycle
+        policy rather than by the orchestrator at end of run.
         """
         return
 

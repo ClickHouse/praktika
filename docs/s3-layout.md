@@ -46,19 +46,48 @@ The report prefix is built by `_Environment.get_s3_prefix_static`:
 
 `<run_id>` = the GitHub check-run id (a UUID in local mode).
 
+Per-run objects are split into **two top-level prefixes by trust**, so IAM can
+grant the untrusted job runner write to its own output without any access to the
+run's authoritative control state (see `praktika/orchestrator/state.py`
+`JOB_DATA_S3_PREFIX` / `_job_data_s3_prefix`). The split exists because the rerun
+handler trusts `state.json` (its `event_type` + `repo_snapshot_key`) for the
+PR-rerun authorization path — a compromised job must not be able to forge it.
+
+### `runs/<run_id>/…` — TRUSTED control plane
+
+Written only by the **orchestrator** (workflow role) and the **webhook lambda**.
+Job runners get *read-only* here (they poll `state.json`). The runner IAM role
+must **not** have write to `runs/`.
+
 | Key | Purpose |
 |---|---|
 | `runs/<run_id>/state.json` | DAG snapshot; its `finalized` flag routes reruns (live orchestrator vs resume). |
 | `runs/<run_id>/cancel` | Kill flag the runners poll (cancel-on-new-push / explicit cancel). |
 | `runs/<run_id>/cancel-request` | Cancel request the orchestrator observes. |
-| `runs/<run_id>/resume.lock` | Rerun/resume mutex. |
+| `runs/<run_id>/resume.lock` | Rerun/resume mutex (claimed by the lambda, released by the orchestrator/controller workflow role). |
 | `runs/<run_id>/rerun-request/…` | Pending rerun requests. |
-| `runs/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
-| `runs/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
-| `runs/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); linked on that job's result when `praktika_debug`. |
 
-Note `<Job_Name>` here keeps spaces replaced by underscores but is otherwise the
-job name (distinct from the report tree's `<norm_job>`).
+### `<PRs|REFs>/job-data/<run_id>/<Job_Name>/…` — UNTRUSTED data plane
+
+Written by the **job runner** (`ROLE_RUNNER`) that executes possibly-untrusted PR
+code. **Nested under the run's trust tier** (`PRs/` for a PR run, `REFs/` for a
+push/trusted run, mirroring the report prefix), so the per-pool trust Denys that
+already guard `PRs/*`//`REFs/*` also partition job output: an untrusted `pr-*`
+runner is denied *write* to `REFs/`, so it cannot forge a trusted run's
+`final.json`/environment. Cross-run forgery *within the same tier* (PR→PR) is
+accepted — a job result is untrusted input, never an authorization signal. The
+runner role writes via its existing `PRs/`//`REFs/` grants (no separate
+`job-data/` grant) and is read-only on `runs/`.
+
+| Key | Purpose |
+|---|---|
+| `<tier>/job-data/<run_id>/<Job_Name>/heartbeat.json` | Per-job liveness (controller writes; orchestrator sweeps). |
+| `<tier>/job-data/<run_id>/<Job_Name>/final.json` | Per-job completion (`rc`, environment, result) the orchestrator consumes. |
+| `<tier>/job-data/<run_id>/<Job_Name>/praktika_controller.log` | Per-job bootstrap-controller log (clone/restore/dispatch); key derived from `final.json`'s directory. Linked on that job's result when `praktika_debug`. |
+
+`<tier>` is `PRs` or `REFs`. `<Job_Name>` keeps spaces replaced by underscores but
+is otherwise the job name (distinct from the report tree's `<norm_job>`). Retention
+rides the `PRs/`//`REFs/` tier rules — no separate `job-data/` lifecycle rule.
 
 ## CI cache (`Settings.CACHE_S3_PATH = ci_cache`, `Settings.CACHE_VERSION = 2`)
 

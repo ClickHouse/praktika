@@ -640,14 +640,29 @@ def _infrastructure_template(answers: InitAnswers) -> str:
         # S3 prefixes the runner instance roles are scoped to. Both the artifact
         # and the report bucket are granted (they are often the same bucket, in
         # which case the duplicate collapses away).
+        #
+        # Runners get read+write on the bucket's DATA prefixes ONLY. The trusted
+        # run-control plane (runs/<run_id>/: state.json, cancel, cancel-request,
+        # rerun-request/, resume.lock) belongs to the workflow-orchestrator role +
+        # the webhook lambda and is granted READ-ONLY below — a job runner must not
+        # be able to overwrite another run's state.json, which the partial-rerun
+        # handler trusts for PR authorization (event_type + repo_snapshot_key gate
+        # the live-head / fork checks). Per-job output nests under the run's tier
+        # (PRs/|REFs//job-data/, see praktika.orchestrator.state.JOB_DATA_S3_PREFIX),
+        # so it rides the PRs//REFs/ grants and is partitioned by the same per-pool
+        # trust Deny. Enumerated (not whole-bucket, and allow_all_s3_prefixes stays
+        # False) so the trust boundary is visible here. Add a prefix if your jobs
+        # write a new top-level area. See praktika/docs/s3-layout.md.
+        _RUNNER_DATA_PREFIXES = ("PRs", "REFs", "ci_cache")
         _PROJECT_S3_PREFIXES = list(
             dict.fromkeys(
-                [
-                    f"{{Settings.S3_ARTIFACT_BUCKET}}/*",
-                    f"{{Settings.S3_REPORT_BUCKET}}/*",
-                ]
+                f"{{bucket}}/{{prefix}}/*"
+                for bucket in (Settings.S3_ARTIFACT_BUCKET, Settings.S3_REPORT_BUCKET)
+                for prefix in _RUNNER_DATA_PREFIXES
             )
         )
+        # Trusted control plane — runners poll state.json; read-only, never write.
+        _PROJECT_S3_PREFIXES_READONLY = [f"{{Settings.S3_ARTIFACT_BUCKET}}/runs/*"]
 
 
         # until published in pip
@@ -776,9 +791,13 @@ def _infrastructure_template(answers: InitAnswers) -> str:
                         allowed_ssm_parameters=[],
                         allowed_secrets=[],
                         allowed_s3_prefixes=_PROJECT_S3_PREFIXES,
+                        allowed_s3_prefixes_readonly=_PROJECT_S3_PREFIXES_READONLY,
                         allow_all_ssm_parameters={not answers.is_oss},
                         allow_all_secrets={not answers.is_oss},
-                        allow_all_s3_prefixes={not answers.is_oss},
+                        # runs/ (trusted control plane) is read-only above, so
+                        # runners never get bucket-wide write even on a private
+                        # project — see _PROJECT_S3_PREFIXES.
+                        allow_all_s3_prefixes=False,
                         allow_ssm_debug=False,
                         # Opt-in CloudWatch observability, off by default (both
                         # cost money when on): system_logs = kernel/OOM/systemd
@@ -800,9 +819,13 @@ def _infrastructure_template(answers: InitAnswers) -> str:
                         allowed_ssm_parameters=[],
                         allowed_secrets=[],
                         allowed_s3_prefixes=_PROJECT_S3_PREFIXES,
+                        allowed_s3_prefixes_readonly=_PROJECT_S3_PREFIXES_READONLY,
                         allow_all_ssm_parameters={not answers.is_oss},
                         allow_all_secrets={not answers.is_oss},
-                        allow_all_s3_prefixes={not answers.is_oss},
+                        # runs/ (trusted control plane) is read-only above, so
+                        # runners never get bucket-wide write even on a private
+                        # project — see _PROJECT_S3_PREFIXES.
+                        allow_all_s3_prefixes=False,
                         allow_ssm_debug=False,
                         # Opt-in CloudWatch observability, off by default (both
                         # cost money when on): system_logs = kernel/OOM/systemd

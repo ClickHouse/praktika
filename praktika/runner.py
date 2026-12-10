@@ -268,6 +268,13 @@ class Runner:
             JOB_CONFIG=job,
         ).dump()
 
+        # TODO: push change-filtering is not wired up. GH.get_changed_file_statuses()
+        # already supports the push range (it reads PUSH_BEFORE_SHA and walks
+        # before..head via _get_push_file_statuses), but this store step is gated to
+        # pr > 0, so native push Config jobs reach check_affected_jobs() with no
+        # changed_files in JOB_KV_DATA and fail open — every job runs instead of
+        # filtering on before..head_sha. To enable, also fetch/store statuses when
+        # info.is_push_event and PUSH_BEFORE_SHA is set.
         if pr and pr > 0:
             changed_file_statuses = GH.get_changed_file_statuses()
             if changed_file_statuses is not None:
@@ -624,17 +631,22 @@ class Runner:
                 for label, hint in HostMetricsCollector.classify(host_metrics):
                     result.set_label(label, hint=hint)
             if host_metrics.get("oom_kill"):
-                cls._attach_oom_evidence(result, int(host_metrics["oom_kill"]))
-                # An OOM kill during the job fails it, regardless of exit code:
+                job_relevant = cls._attach_oom_evidence(
+                    result, int(host_metrics["oom_kill"])
+                )
+                # A job-relevant OOM kill fails the job, regardless of exit code:
                 # "exit 0 despite an OOM" is exactly the silent failure we're
                 # surfacing (an OK Result may have been persisted before a
                 # teardown OOM, or a wrapper may swallow an OOM-killed worker).
                 # The exit-code block below is a no-op once a Result
                 # is_completed(), so force it here. Preserve an already-failed
                 # status; promote OK / still-running to ERROR. (oom_kill is the
-                # machine-wide /proc/vmstat counter; on a dedicated single-job
-                # runner the victim is effectively always this job.)
-                if not result.is_completed() or result.is_ok():
+                # machine-wide /proc/vmstat counter, so a memory-cgroup kill of
+                # an unrelated co-tenant - e.g. a host security sensor hitting
+                # its own cgroup limit - still bumps it; _attach_oom_evidence
+                # reads the kernel log and returns False for such kills so they
+                # are surfaced as a warning without failing the job.)
+                if job_relevant and (not result.is_completed() or result.is_ok()):
                     result.set_status(Result.Status.ERROR)
         if exit_code != 0:
             if not result.is_completed():
@@ -680,6 +692,34 @@ class Runner:
         result.dump()
         return result
 
+    @staticmethod
+    def _oom_kill_is_job_relevant(kernel_log):
+        """Decide whether an OOM kill seen in the kernel log should fail the job.
+
+        ``/proc/vmstat`` ``oom_kill`` is a machine-wide counter: it is bumped by
+        an OOM kill in *any* memory cgroup, including a co-tenant host agent that
+        hit its own cgroup limit and has nothing to do with the job. A memory
+        cgroup (``constraint=CONSTRAINT_MEMCG``) kill whose victim cgroup/task
+        matches ``Settings.HOST_METRICS_OOM_IGNORE_CGROUPS`` is treated as such a
+        co-tenant and does not fail the job. Any kill that is not clearly a
+        co-tenant - a global OOM (``CONSTRAINT_NONE``), a job-cgroup kill, or an
+        unparseable line - is job-relevant, keeping the fail-closed default.
+        """
+        ignore = [c for c in (Settings.HOST_METRICS_OOM_IGNORE_CGROUPS or []) if c]
+        if not ignore:
+            return True
+        oom_lines = [ln for ln in kernel_log.splitlines() if "oom-kill:constraint=" in ln]
+        if not oom_lines:
+            # Counter fired but the kernel log is missing/unparseable (e.g. no
+            # journalctl access): fail closed, we cannot prove it was a co-tenant.
+            return True
+        for line in oom_lines:
+            if "constraint=CONSTRAINT_MEMCG" not in line:
+                return True  # a global/host OOM affects the job too
+            if not any(token in line for token in ignore):
+                return True  # a memcg kill we do not recognize as a co-tenant
+        return False  # every OOM kill was an ignored co-tenant cgroup
+
     @classmethod
     def _attach_oom_evidence(cls, result, oom_kill_count):
         """Surface a kernel OOM kill that fired during the job.
@@ -692,6 +732,9 @@ class Runner:
         death without a separate journal/CloudWatch query. All best-effort:
         ``journalctl -k`` needs root (the controller runs the job-runner as
         root) and a journald backend; a miss just omits the attachment.
+
+        Returns ``True`` if the kill should fail the job, ``False`` if it was an
+        unrelated co-tenant (see ``_oom_kill_is_job_relevant``).
         """
         peak = ""
         try:
@@ -712,21 +755,47 @@ class Runner:
         for line in kernel_log.splitlines():
             if "Killed process" in line:
                 killed = line.split("Killed process", 1)[1].strip()
-        msg = (
-            f"Runner OOM: the kernel OOM killer fired {oom_kill_count}x during "
-            f"this job — likely why it was killed or went unresponsive."
-            f"{peak}" + (f" Killed process {killed}." if killed else "")
-        )
+        job_relevant = cls._oom_kill_is_job_relevant(kernel_log)
+        if job_relevant:
+            msg = (
+                f"Runner OOM: the kernel OOM killer fired {oom_kill_count}x during "
+                f"this job — likely why it was killed or went unresponsive."
+                f"{peak}" + (f" Killed process {killed}." if killed else "")
+            )
+        else:
+            msg = (
+                f"Kernel OOM killer fired {oom_kill_count}x during this job in an "
+                f"unrelated co-tenant cgroup — not counted as a job failure."
+                f"{peak}" + (f" Killed process {killed}." if killed else "")
+            )
         result.add_warning(msg)
         print(f"WARNING: {msg}")
         if kernel_log:
             try:
                 oom_file = f"{Settings.TEMP_DIR}/oom_kernel.log"
-                with open(oom_file, "w", encoding="utf8") as f:
+                # TEMP_DIR (./ci/tmp) sits inside the checkout that is mounted
+                # writable into the job container, so job code can pre-plant a
+                # symlink at this predictable path. This write runs host-side as
+                # root AFTER the job has exited, so there is no live process to
+                # race: unlink whatever is there (removes a symlink without
+                # following it) and create exclusively with O_NOFOLLOW, so a
+                # re-appearing symlink aborts the write instead of being chased
+                # into an arbitrary host file.
+                try:
+                    os.unlink(oom_file)
+                except FileNotFoundError:
+                    pass
+                fd = os.open(
+                    oom_file,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o644,
+                )
+                with os.fdopen(fd, "w", encoding="utf8") as f:
                     f.write(kernel_log + "\n")
                 result.set_files([oom_file], strict=False)
             except OSError as e:
                 print(f"WARNING: could not write OOM kernel log: {e}")
+        return job_relevant
 
     def _run(
         self,
@@ -972,13 +1041,30 @@ class Runner:
                     chown_cmd = f"docker run --rm --user root --volume {host_dir_q}:{current_dir} --workdir={current_dir} {docker} chown -R {uid}:{gid} {Settings.TEMP_DIR}"
                     Shell.run(chown_cmd)
 
-                self._finalize_job_result(
+                result = self._finalize_job_result(
                     job,
                     process,
                     exit_code,
                     host_metrics,
                     workflow.enable_exit_code_result,
                 )
+                if (
+                    result.is_ok()
+                    and result.is_completed_by_job()
+                    and not process.timeout_exceeded
+                    and self._is_docker_daemon_death(
+                        exit_code, process.get_latest_log(max_lines=20)
+                    )
+                ):
+                    # `complete_job` exits 0 on an OK verdict; the CLI lost that exit code with the daemon.
+                    print(
+                        "NOTE: docker daemon went away after the job completed - keep its result"
+                    )
+                    result.set_label(
+                        "docker_daemon_death",
+                        hint=f"Docker daemon went away after the job completed, exit code [{exit_code}]",
+                    ).dump()
+                    exit_code = 0
         finally:
             # Idempotent: a no-op if stop() already ran above; guarantees the
             # sampling thread is always joined even if TeePopen raised.

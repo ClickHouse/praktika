@@ -286,6 +286,28 @@ have a short S3 retention (a few days — large, consumed within minutes). See
   this identity-policy Deny. Treat it as defense-in-depth, not a hard confidentiality
   boundary; enforcing it would require dropping public reads of the PR tier. A
   private project with no untrusted actor can omit these Denys (whole-bucket is fine).
+- **Run-state segregation (control plane vs data plane).** Per-run S3 objects are
+  split by trust into two top-level prefixes so the runner role never gains write
+  to a run's authoritative state (see `s3-layout.md` and
+  `praktika/orchestrator/state.py` `JOB_DATA_S3_PREFIX`):
+
+  | Prefix | Writer | Runner role |
+  |---|---|---|
+  | `runs/<run_id>/…` (state.json, cancel, cancel-request, rerun-request/, resume.lock) | orchestrator + webhook lambda | **read-only** (polls state.json) |
+  | `<PRs\|REFs>/job-data/<run_id>/<job>/…` (final.json, heartbeat.json, controller.log) | job runner (untrusted) | read+write (own tier only) |
+
+  This matters because the partial-rerun handler trusts `state.json`'s `event_type`
+  and `repo_snapshot_key` for the PR-rerun authorization path (live-head + fork
+  checks). With a bucket-wide runner role, a compromised job could overwrite another
+  run's `state.json` and relabel/re-point it; making `runs/` read-only for runners
+  removes that write entirely. Per-job output is **nested under the run's trust
+  tier** (`PRs/`//`REFs/`job-data/`) so the existing `PRs/*`//`REFs/*` trust Denys
+  also partition it: an untrusted `pr-*` runner is denied write to `REFs/`, so it
+  cannot forge a *trusted* run's `final.json`/environment. The praktika path split
+  is the enabler; the IAM scope (runner role enumerates data prefixes, read-only
+  `runs/`, `allow_all_s3_prefixes=False`, in `projects.py` + the `project_init.py`
+  scaffold) enforces it. Cross-run forgery *within the same tier* (PR→PR) is
+  accepted — a job result is untrusted input, never an authorization signal.
 - **Merge safety.** Git merge is data-only (no PR code runs during the merge), so
   merging untrusted fork content in the baked controller is safe. Merging trusted
   base code with untrusted fork code and running it is the standard `pull_request`
