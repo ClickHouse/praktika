@@ -664,8 +664,16 @@ def review(args):
     effort = getattr(args, "reasoning_effort", "") or ""
     if effort and hasattr(provider, "reasoning_effort"):
         provider.reasoning_effort = effort
+    # Per-request read timeout: a reasoning model at high effort on a large PR
+    # can take minutes on a single turn, so the provider's default (60s) times
+    # out mid-call. Raise it here when --timeout is given (providers that honor
+    # it expose a read_timeout attribute, like reasoning_effort above).
+    timeout = getattr(args, "timeout", 0) or 0
+    if timeout and hasattr(provider, "read_timeout"):
+        provider.read_timeout = timeout
     print(f"AI review: provider={provider.name} model={provider.resolved_model()} "
           f"effort={getattr(provider, 'reasoning_effort', '(n/a)')} "
+          f"timeout={getattr(provider, 'read_timeout', '(n/a)')} "
           f"dry_run={bool(args.dry_run)}")
 
     diff = GH.get_pr_diff()

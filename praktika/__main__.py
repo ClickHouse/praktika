@@ -326,6 +326,19 @@ def create_parser():
         ),
     )
     review_parser.add_argument(
+        "--timeout",
+        dest="timeout",
+        type=int,
+        default=0,
+        help=(
+            "Per-request read timeout in seconds for the model API call "
+            "(providers that support it, e.g. bedrock-openai). A reasoning model "
+            "at high effort on a large PR can spend minutes on a single turn, so "
+            "the provider default (60s) is too short and the call times out. "
+            "0 uses the provider default"
+        ),
+    )
+    review_parser.add_argument(
         "--prompt",
         default="",
         help="Path to a repo-local Markdown file with project-specific review guidance",
