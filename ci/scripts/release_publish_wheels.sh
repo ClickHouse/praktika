@@ -27,13 +27,20 @@ python3 -m build --wheel --outdir dist/
 PRAKTIKA_WHL="dist/praktika-${VERSION}-py3-none-any.whl"
 test -f "${PRAKTIKA_WHL}"
 aws s3 cp "${PRAKTIKA_WHL}" "${S3_BUCKET}/packages/praktika-${VERSION}-py3-none-any.whl"
-# Fixed, version-less minor-series alias (pip reads the real version from wheel
-# metadata; the 0.0.0 in the key is a placeholder).
-aws s3 cp "${PRAKTIKA_WHL}" "${S3_BUCKET}/packages/${COMPAT_VERSION}/praktika-0.0.0-py3-none-any.whl"
 
 # --- praktika_controller wheel (version kept in lockstep) -------------------
 python3 -m build --wheel --outdir bootstrap/dist/ ./bootstrap
 CONTROLLER_WHL="bootstrap/dist/praktika_controller-${VERSION}-py3-none-any.whl"
 test -f "${CONTROLLER_WHL}"
 aws s3 cp "${CONTROLLER_WHL}" "${S3_BUCKET}/packages/praktika_controller-${VERSION}-py3-none-any.whl"
-aws s3 cp "${CONTROLLER_WHL}" "${S3_BUCKET}/packages/${COMPAT_VERSION}/praktika_controller-0.0.0-py3-none-any.whl"
+
+# Fixed, version-less minor-series alias ("latest X.Y release"; pip reads the
+# real version from wheel metadata, the 0.0.0 in the key is a placeholder).
+# release.py sets UPDATE_COMPAT=0 when resuming an older release, so a rerun of a
+# superseded version never rolls the alias back. Versioned keys above always run.
+if [ "${UPDATE_COMPAT:-1}" = "1" ]; then
+  aws s3 cp "${PRAKTIKA_WHL}" "${S3_BUCKET}/packages/${COMPAT_VERSION}/praktika-0.0.0-py3-none-any.whl"
+  aws s3 cp "${CONTROLLER_WHL}" "${S3_BUCKET}/packages/${COMPAT_VERSION}/praktika_controller-0.0.0-py3-none-any.whl"
+else
+  echo "UPDATE_COMPAT=0: keeping packages/${COMPAT_VERSION}/ at a newer release (resumed older release ${VERSION})"
+fi

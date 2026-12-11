@@ -106,8 +106,10 @@ the release. The version released is **not** chosen by an input — it is whatev
    falls back to `git log` subjects.
 4. **Publish wheels** (`ci/scripts/release_publish_wheels.sh`). Build `praktika` +
    `praktika-controller` at the release version and upload to:
-   - the versioned keys `packages/praktika-<ver>…` / `packages/praktika_controller-<ver>…`,
-   - the minor-series `packages/<major.minor>/…-0.0.0…` aliases.
+   - the versioned keys `packages/praktika-<ver>…` / `packages/praktika_controller-<ver>…` (always),
+   - the minor-series `packages/<major.minor>/…-0.0.0…` aliases — **only when this
+     release is the newest in its `X.Y` series**, so resuming a superseded older
+     release can't roll the alias back.
 5. **Publish to PyPI.** `twine upload` the `praktika` wheel (controller stays
    S3-only). Auth is a PyPI API token read from SSM (see below); the token is
    passed to twine via the environment, never the command line. `--skip-existing`

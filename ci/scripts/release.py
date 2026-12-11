@@ -190,15 +190,43 @@ def _ensure_release(tag: str, changelog: str, repo: str) -> str:
     return f"created GitHub Release {tag}"
 
 
+def _is_newest_in_series(release_version: str) -> bool:
+    """True if no released tag in the same major.minor series is newer than
+    `release_version`. Resuming an older release (its checkout restored by a job
+    rerun) must NOT roll the `<compat>/` minor-series alias back to it."""
+    rk = version_key(release_version)
+    series = rk[:2]
+    for tag in Git.get_tags():
+        if not tag.startswith("v"):
+            continue
+        try:
+            k = version_key(tag[1:])
+        except ValueError:
+            continue
+        if k[:2] == series and k > rk:
+            return False
+    return True
+
+
 def _publish_wheels(release_version: str) -> str:
+    # The versioned keys are immutable per version, so they always (re)upload.
+    # The <compat>/ alias is "latest in the X.Y series", so update it only when
+    # this release is still the newest in its series — otherwise a resumed older
+    # release would silently downgrade the alias.
+    update_compat = _is_newest_in_series(release_version)
     Shell.check(
-        f"NEW_VERSION={release_version} bash ./ci/scripts/release_publish_wheels.sh",
+        f"NEW_VERSION={release_version} UPDATE_COMPAT={'1' if update_compat else '0'}"
+        " bash ./ci/scripts/release_publish_wheels.sh",
         strict=True,
         verbose=True,
     )
+    compat_note = (
+        "versioned + <compat>"
+        if update_compat
+        else "versioned only (compat kept at a newer release)"
+    )
     return (
-        f"published praktika + controller wheels at {release_version} "
-        "(versioned + <compat>)"
+        f"published praktika + controller wheels at {release_version} ({compat_note})"
     )
 
 
