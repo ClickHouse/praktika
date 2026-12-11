@@ -87,24 +87,56 @@ def _acquire_slot():
         return None  # uncapped
     try:
         os.makedirs(_SLOT_DIR, exist_ok=True)
-        os.chmod(_SLOT_DIR, 0o777)  # shared by ttyd (root) and direct-ssh (ec2-user)
     except OSError:
         return None  # can't set up slots -> fail open rather than block maintainers
-    for i in range(n):
+    # Pin the slot dir by fd and REFUSE a symlink: _SLOT_DIR lives in world-writable
+    # /tmp, so before the first session an unprivileged local account (e.g. caddy)
+    # could pre-plant it as a symlink to /etc. This root process would then chmod /
+    # open *through* that symlink (os.chmod and path resolution both follow links),
+    # a privesc that O_NOFOLLOW on the slot leaf alone does NOT stop. O_DIRECTORY|
+    # O_NOFOLLOW fails (ELOOP/ENOTDIR) on a symlinked dir -> fail open; all later
+    # ops go through this fd (fchmod + openat), never the attacker-visible path.
+    # /tmp is sticky, so once this root makedirs created the real dir it can't be
+    # swapped -- the only window is pre-creation, which the O_NOFOLLOW open catches.
+    try:
+        dir_fd = os.open(_SLOT_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None  # symlinked/raced slot dir -> fail open rather than trust it
+    try:
         try:
-            fd = os.open(os.path.join(_SLOT_DIR, f"slot-{i}"), os.O_CREAT | os.O_RDWR, 0o666)
+            # World-writable so ttyd (root) and direct-ssh (ec2-user) share slots.
+            # NOT sticky on purpose: a sticky world-writable dir triggers Linux
+            # fs.protected_regular, which makes root's O_CREAT reopen of a slot an
+            # ec2-user created fail with EACCES, falsely reporting "capacity
+            # exhausted". fchmod via the pinned fd, not chmod on the path.
+            os.fchmod(dir_fd, 0o777)
         except OSError:
-            continue
-        try:
-            os.fchmod(fd, 0o666)  # creator widens perms so the other user can open it
-        except OSError:
-            pass  # not the creator; already 0666
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            continue  # slot held by a live session
-        return fd  # held by this process for the session (see main(): ssh is a child)
+            pass  # not the dir owner (already provisioned); perms already set
+        for i in range(n):
+            try:
+                # openat via dir_fd (relative name) + O_NOFOLLOW: the dir can't be
+                # swapped under us and a symlinked slot-i leaf is refused (ELOOP),
+                # so root never opens/fchmods a link target.
+                fd = os.open(
+                    f"slot-{i}",
+                    os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                    0o666,
+                    dir_fd=dir_fd,
+                )
+            except OSError:
+                continue
+            try:
+                os.fchmod(fd, 0o666)  # creator widens perms so the other user can open it
+            except OSError:
+                pass  # not the creator; already 0666
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                continue  # slot held by a live session
+            return fd  # held by this process for the session (see main(): ssh is a child)
+    finally:
+        os.close(dir_fd)
     bar = "=" * 56
     sys.stdout.write(
         f"\r\n{bar}\r\n"

@@ -1113,6 +1113,40 @@ class GH:
             os.unlink(payload_file)
 
     @classmethod
+    def request_changes_pr(cls, body, commit_id=None, pr=None, repo=None):
+        """Submit a ``REQUEST_CHANGES`` PR review. GitHub requires a non-empty
+        body for this event, so ``body`` is mandatory (unlike :meth:`approve_pr`).
+        The pending review holds the merge under branch protection until a later
+        APPROVE from the same identity dismisses it. Returns True on success,
+        False on API failure (does not raise)."""
+        if not body:
+            raise ValueError("request_changes_pr requires a non-empty body")
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+
+        payload = {"event": "REQUEST_CHANGES", "body": body}
+        if commit_id:
+            payload["commit_id"] = commit_id
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, encoding="utf-8"
+        ) as f:
+            json.dump(payload, f)
+            payload_file = f.name
+        try:
+            cmd = (
+                f"gh api -X POST "
+                f'-H "Accept: application/vnd.github.v3+json" '
+                f'"/repos/{repo}/pulls/{pr}/reviews" '
+                f"--input {shlex.quote(payload_file)}"
+            )
+            return cls.do_command_with_retries(cmd)
+        finally:
+            os.unlink(payload_file)
+
+    @classmethod
     def _set_review_thread_resolution(cls, thread_id, resolve, verbose=False):
         mutation_name = "resolveReviewThread" if resolve else "unresolveReviewThread"
         query = (

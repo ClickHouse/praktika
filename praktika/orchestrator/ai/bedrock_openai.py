@@ -108,10 +108,17 @@ class BedrockOpenAIProvider(AIProvider):
     # emitting the result, not more analysis.
     DEFAULT_REASONING_EFFORT = "high"
 
-    def __init__(self, model="", aws_region="", reasoning_effort=""):
+    # Default per-request read timeout (seconds) for the Bedrock Converse call.
+    # botocore's own default is 60s, which a reasoning model at "high" effort
+    # routinely exceeds on a single turn over a large PR, surfacing as a
+    # ReadTimeoutError. 100s gives a comfortable margin; override with --timeout.
+    DEFAULT_READ_TIMEOUT = 100
+
+    def __init__(self, model="", aws_region="", reasoning_effort="", read_timeout=0):
         super().__init__(model=model)
         self.aws_region = aws_region or ""
         self.reasoning_effort = reasoning_effort or self.DEFAULT_REASONING_EFFORT
+        self.read_timeout = read_timeout or self.DEFAULT_READ_TIMEOUT
         self._client = None  # lazily constructed on first complete()
 
     def _reasoning_fields(self, effort):
@@ -151,7 +158,23 @@ class BedrockOpenAIProvider(AIProvider):
                 raise RuntimeError(
                     "no AWS region for Bedrock; set Settings.AWS_REGION or AWS_REGION"
                 )
-            self._client = boto3.client("bedrock-runtime", region_name=region)
+            from botocore.config import Config
+
+            # Raise the read timeout above botocore's 60s default: a single
+            # high-effort reasoning turn on a large PR can run longer and would
+            # otherwise die with ReadTimeoutError. We keep botocore's default
+            # retry backoff (throttling / 5xx / transient) rather than disabling
+            # it: with the timeout raised, a read timeout is a genuine failure
+            # worth retrying too, and the SDK's exponential backoff recovers from
+            # a ThrottlingException that the review job's own plain retries (no
+            # delay) could otherwise re-hit in the same throttle window.
+            config = Config(
+                read_timeout=self.read_timeout,
+                connect_timeout=10,
+            )
+            self._client = boto3.client(
+                "bedrock-runtime", region_name=region, config=config
+            )
         return self._client
 
     def complete(

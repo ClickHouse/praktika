@@ -326,6 +326,19 @@ def create_parser():
         ),
     )
     review_parser.add_argument(
+        "--timeout",
+        dest="timeout",
+        type=int,
+        default=0,
+        help=(
+            "Per-request read timeout in seconds for the model API call "
+            "(providers that support it, e.g. bedrock-openai). A reasoning model "
+            "at high effort on a large PR can spend minutes on a single turn, so "
+            "the provider default (60s) is too short and the call times out. "
+            "0 uses the provider default"
+        ),
+    )
+    review_parser.add_argument(
         "--prompt",
         default="",
         help="Path to a repo-local Markdown file with project-specific review guidance",
@@ -345,14 +358,38 @@ def create_parser():
         help="Fail the job without running the review when the PR is a draft",
     )
     review_parser.add_argument(
-        "--fail-on-blocking",
-        dest="fail_on_blocking",
+        "--prompt-from-base",
+        dest="prompt_from_base",
         action="store_true",
         default=False,
         help=(
-            "Fail the job when the review verdict is `blocking_issues`, so the "
-            "orchestrator AI (if enabled) picks the findings up and tries to "
-            "address them. Default off (verdict stays advisory)."
+            "Read --prompt from the PR's base branch via the GitHub API instead "
+            "of the PR-head checkout, so a PR can't weaken the guidance of its "
+            "own review by editing the prompt file. Default off."
+        ),
+    )
+    review_parser.add_argument(
+        "--fail-on",
+        dest="fail_on",
+        choices=["nits", "P3", "P2", "P1", "blocking"],
+        default="",
+        help=(
+            "Fail the job when the review verdict is at least this severe "
+            "(nits ⊑ P3 ⊑ P2 ⊑ P1 ⊑ blocking), so the orchestrator AI (if "
+            "enabled) picks the findings up and tries to address them. Default "
+            "off (verdict stays advisory)."
+        ),
+    )
+    review_parser.add_argument(
+        "--request-changes-on",
+        dest="request_changes_on",
+        choices=["nits", "P3", "P2", "P1", "blocking"],
+        default="",
+        help=(
+            "Submit a GitHub REQUEST_CHANGES review when the verdict is at least "
+            "this severe (nits ⊑ P3 ⊑ P2 ⊑ P1 ⊑ blocking), holding the merge "
+            "under branch protection until a later clean run approves and "
+            "dismisses it. Default off (the job never requests changes)."
         ),
     )
     review_parser.add_argument(
@@ -362,7 +399,7 @@ def create_parser():
         default=False,
         help=(
             "Submit a GitHub APPROVE review when the review is clean: verdict "
-            "`no_issues` or `nits_only` and the investigation budget was not "
+            "`no_issues` or `nits` and the investigation budget was not "
             "exhausted. Default off (the job never approves)."
         ),
     )
