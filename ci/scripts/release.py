@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import tempfile
+import time
 from pathlib import Path
 
 from ci.settings.settings import SECRET_PYPI_TOKEN
@@ -106,6 +107,26 @@ def _version_at_ref(ref: str) -> str:
     return _version_from_pyproject(tmp)
 
 
+def _run_or_raise(cmd: str, attempts: int = 4, delay: int = 3) -> str:
+    """Run `cmd`, retrying transient failures, and raise if it never succeeds.
+
+    Unlike Shell.get_output (strict=False), a failed command never looks like an
+    empty result — so a rate-limited / 5xx changelog request aborts the release
+    instead of silently publishing empty notes."""
+    last_err = ""
+    for attempt in range(1, attempts + 1):
+        rc, out, err = Shell.get_res_stdout_stderr(cmd)
+        if rc == 0:
+            return out.strip()
+        last_err = (err or out).strip()
+        if attempt < attempts:
+            print(
+                f"WARNING: command failed (attempt {attempt}/{attempts}); retrying in {delay}s"
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"command failed after {attempts} attempts: {cmd}\n{last_err}")
+
+
 def _changelog(since_tag: str, head_sha: str, repo: str) -> str:
     """Markdown list of commits since `since_tag`, each with its GitHub-login
     author.
@@ -114,10 +135,14 @@ def _changelog(since_tag: str, head_sha: str, repo: str) -> str:
     author's GH login; falls back to the git author name when a commit has no
     linked GitHub user. Merge commits are skipped. With no previous tag (initial
     release) GH author lookup has no base, so it falls back to `git log` subjects.
+
+    Both the git and the API request abort on failure (rather than being read as
+    an empty commit range), so a transient error can never publish empty notes.
     """
     if not since_tag:
         log = Shell.get_output(
-            f"git log {shlex.quote(head_sha)} --no-merges --pretty=format:'- %s (%h)'"
+            f"git log {shlex.quote(head_sha)} --no-merges --pretty=format:'- %s (%h)'",
+            strict=True,
         )
         body = log.strip() or "- (no changes)"
         return f"Initial release. Changes:\n\n{body}"
@@ -134,8 +159,7 @@ def _changelog(since_tag: str, head_sha: str, repo: str) -> str:
         f"gh api --paginate repos/{repo}/compare/"
         f"{shlex.quote(since_tag)}...{shlex.quote(head_sha)} --jq {shlex.quote(jq)}"
     )
-    lines = Shell.get_output(cmd)
-    body = lines.strip() or "- (no changes since previous release)"
+    body = _run_or_raise(cmd).strip() or "- (no changes since previous release)"
     return f"Changes since {since_tag}:\n\n{body}"
 
 
