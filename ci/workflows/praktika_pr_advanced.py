@@ -60,25 +60,10 @@ workflow = Workflow.Config(
         },
     ),
     jobs=[
-        # Require a version bump whenever praktika / praktika-controller source
-        # changes in the PR (script fetches the base version via the GitHub API;
-        # the ephemeral-merge checkout has no base history locally).
-        Job.Config(
-            name="Version Bump Check",
-            runs_on=[RunnerLabels.SMALL_ARM],
-            command="python3 ./ci/scripts/check_version_bump.py",
-            enable_gh_auth=True,
-            digest_config=Job.CacheDigestConfig(
-                include_paths=[
-                    "./ci/scripts/check_version_bump.py",
-                    "./praktika",
-                    "./pyproject.toml",
-                    "./bootstrap/src",
-                    "./bootstrap/pyproject.toml",
-                    "./bootstrap/setup.py",
-                ],
-            ),
-        ),
+        # No per-PR version bump gate: merges no longer cut a release, so the
+        # root pyproject `version` is bumped once per release by the release
+        # workflow (ci/workflows/praktika_release.py), not in every PR. Merges
+        # publish the floating head wheel; see docs/proposals/releases.md.
         Job.Config(
             name="Praktika Pytests",
             runs_on=[RunnerLabels.SMALL_ARM],

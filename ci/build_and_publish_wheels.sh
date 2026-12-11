@@ -49,11 +49,13 @@ if [[ "${PUBLISH_PRAKTIKA}" == "1" ]]; then
     "dist/${PRAKTIKA_WHEEL}" \
     "${S3_PACKAGES_URI}/${PRAKTIKA_WHEEL}"
 
-  # Also mirror to the fixed, version-less latest alias. The 0.0.0 in the key is a
+  # Also mirror to the fixed, version-less head alias that main-followers (the
+  # controller runtime, the S3/debug proxy) install from, so a manual publish
+  # overrides what they pick up on next boot. The 0.0.0 in the key is a
   # placeholder; pip reads the real version from the wheel's dist-info metadata.
   aws --profile "${AWS_PROFILE}" s3 cp \
     "dist/${PRAKTIKA_WHEEL}" \
-    "${S3_PACKAGES_URI}/latest/praktika-0.0.0-py3-none-any.whl"
+    "${S3_PACKAGES_URI}/head/praktika-0.0.0-py3-none-any.whl"
 fi
 
 if [[ "${PUBLISH_CONTROLLER}" != "1" ]]; then
@@ -72,8 +74,9 @@ aws --profile "${AWS_PROFILE}" s3 cp \
   "bootstrap/dist/${CONTROLLER_WHEEL}" \
   "${S3_PACKAGES_URI}/${CONTROLLER_WHEEL}"
 
-# Also mirror to the fixed, version-less latest alias. The 0.0.0 in the key is a
-# placeholder; pip reads the real version from the wheel's dist-info metadata.
+# Also mirror to the fixed, version-less head alias that main-followers install
+# from (see the praktika wheel above). The 0.0.0 in the key is a placeholder;
+# pip reads the real version from the wheel's dist-info metadata.
 aws --profile "${AWS_PROFILE}" s3 cp \
   "bootstrap/dist/${CONTROLLER_WHEEL}" \
-  "${S3_PACKAGES_URI}/latest/praktika_controller-0.0.0-py3-none-any.whl"
+  "${S3_PACKAGES_URI}/head/praktika_controller-0.0.0-py3-none-any.whl"

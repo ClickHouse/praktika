@@ -138,7 +138,7 @@ orchestrator pinned — **read from run metadata, not SSM**.
 
 Version pinning targets the **praktika development setup**: pools whose runtime is
 *not* already pinned on the runner — i.e. the install source points at a **floating
-"latest"** (a `.../latest/…whl` alias, a moving branch checkout, or a base venv
+"head"** (a `.../head/…whl` alias, a moving branch checkout, or a base venv
 built to track head). If a pool already pins an exact version on the runner (a
 versioned base venv / wheel), that fixed version is what runs; a `ci_config` pin is
 redundant there.
@@ -222,7 +222,7 @@ This is a **dev-mode** mechanism, kept deliberately simple:
 > while in-flight runs keep their frozen value.
 >
 > **Caveat — moving sources.** Persistence is keyed on the source *string*, so a
-> mutable `…/latest/…whl` URL is not detected as "changed". Pin to an immutable
+> mutable `…/head/…whl` URL is not detected as "changed". Pin to an immutable
 > exact version or versioned URL.
 
 ### `repo` + `warm_branches` (warm clone, default off)

@@ -134,8 +134,9 @@ the download and reject a mismatch).
 
 | Key | Purpose |
 |---|---|
-| `packages/<name>-<version>.whl` | Published `praktika` / `praktika_controller` wheels. |
-| `packages/latest/<name>-0.0.0.whl` | The `latest` alias runners install on boot (`_PRAKTIKA_WHL`, `_PRAKTIKA_CONTROLLER_WHL`). |
+| `packages/<name>-<version>.whl` | Versioned release wheels (baked AMI pin, reproducible installs). |
+| `packages/head/<name>-0.0.0.whl` | Floating edge alias; every merge overwrites it; main-followers install it on boot (`_PRAKTIKA_HEAD_WHL`, `_PRAKTIKA_CONTROLLER_WHL`). |
+| `packages/<major.minor>/<name>-0.0.0.whl` | Minor-series alias, moved on release. See [releases.md](releases.md). |
 
 ## Configured but unused in this project
 

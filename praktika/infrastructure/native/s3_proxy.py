@@ -89,14 +89,15 @@ class S3Proxy:
     # What the node pip-installs at boot so the signer and the live-debug wrapper
     # can run as modules (no inlining). Passed verbatim to `pip install`, so it
     # accepts any install spec:
-    #   - an https wheel URL (default below): the version-less "latest" S3 alias,
-    #     so the proxy tracks main like the runners do; swap for a pinned
+    #   - an https wheel URL (default below): the version-less "head" S3 alias
+    #     that every merge publishes, so the proxy tracks main like the runners
+    #     do; swap for the "latest" release alias or a pinned
     #     ".../praktika-<ver>-py3-none-any.whl" URL for reproducibility;
     #   - a PyPI requirement, e.g. "praktika==1.2.3" (or "praktika" for latest),
     #     once praktika is published to PyPI.
     praktika_wheel: str = (
         "https://praktika-artifacts-eu-north-1.s3.amazonaws.com"
-        "/packages/latest/praktika-0.0.0-py3-none-any.whl"
+        "/packages/head/praktika-0.0.0-py3-none-any.whl"
     )
     # CloudWatch log group the Caddy access log ships to, giving a per-user audit
     # trail of debug sessions (tailscale serve injects the Tailscale-User-Login
