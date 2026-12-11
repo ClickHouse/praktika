@@ -22,7 +22,10 @@ are built as `<version>.dev0+g<sha>`). In one run it:
 
 Rerun-safe: every step checks whether it already happened (tag/release present,
 PyPI skip-existing, post-bump skipped if main already advanced), so a re-dispatch
-after a mid-run failure finishes the same release.
+after a mid-run failure finishes the same release. A re-dispatch is only allowed
+from the tagged commit itself — if `v<version>` already exists at a different
+commit than the checkout, the job hard-fails before publishing anything (it would
+otherwise republish different code under an already-released version).
 """
 
 import os
@@ -262,15 +265,30 @@ def main():
     head_sha = Git.get_commit_sha("HEAD")
     latest = _latest_release_tag()
 
-    # Guard (only when not already tagged): the pyproject version must be strictly
-    # newer than the latest release. If it isn't, the version wasn't advanced
-    # after the previous release — bump it first.
-    if not Git.tag_exists(tag) and latest:
-        if version_key(release_version) <= version_key(latest[1:]):
+    if Git.tag_exists(tag):
+        # Resuming an already-cut release. The build below comes from the current
+        # checkout, so it MUST be the tagged commit — otherwise we would republish
+        # different code under the same version (overwrite the versioned S3 wheels,
+        # and push a mismatched wheel to PyPI if the prior upload had failed). Hard
+        # fail on a mismatch rather than publish. This also catches the case where
+        # main advanced past the release without `version` being bumped.
+        tagged_sha = Git.get_commit_sha(tag)
+        if tagged_sha != head_sha:
             raise RuntimeError(
-                f"pyproject version {release_version} is not newer than the latest "
-                f"release {latest}. Bump `version` in {_PYPROJECT} before releasing."
+                f"{tag} already exists at {tagged_sha[:12]} but the dispatched "
+                f"commit is {head_sha[:12]}. Refusing to publish — a resumed "
+                f"release must run from the tagged commit. Redispatch from "
+                f"{tagged_sha[:12]} to finish it, or bump `version` in "
+                f"{_PYPROJECT} to cut a new release."
             )
+    elif latest and version_key(release_version) <= version_key(latest[1:]):
+        # Not yet tagged: the pyproject version must be strictly newer than the
+        # latest release. If it isn't, the version wasn't advanced after the
+        # previous release — bump it first.
+        raise RuntimeError(
+            f"pyproject version {release_version} is not newer than the latest "
+            f"release {latest}. Bump `version` in {_PYPROJECT} before releasing."
+        )
 
     next_version = bump_version(release_version, bump)
     changelog = _changelog(latest, head_sha, repo)

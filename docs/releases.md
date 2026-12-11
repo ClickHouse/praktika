@@ -93,9 +93,11 @@ the release. The version released is **not** chosen by an input — it is whatev
 ### What the job does (`ci/scripts/release.py`)
 
 1. **Resolve + guard.** The release version is the current `pyproject` version at
-   main HEAD. Unless `v<version>` is already tagged (a resume), it must be strictly
-   newer than the latest release tag — otherwise the job fails asking you to bump
-   `version` first.
+   main HEAD. If `v<version>` is already tagged (a resume), the checkout **must**
+   be that tagged commit — a mismatch hard-fails before anything is published, so
+   a resumed release can't republish different code under an already-released
+   version. Otherwise (not yet tagged) the version must be strictly newer than the
+   latest release tag — else the job fails asking you to bump `version` first.
 2. **Tag.** Create and push the annotated tag `v<version>` at main HEAD.
 3. **GitHub Release.** `gh release create v<version>` with a changelog built from
    the GitHub compare API for `<previous-tag>…HEAD` — each entry is the commit
