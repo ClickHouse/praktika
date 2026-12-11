@@ -48,7 +48,8 @@ workflow = Workflow.Config(
             ),
             # The Code Review job: weigh the reviewer's structured findings.
             "Code Review": (
-                "When the Code Review job fails with a blocking verdict, its "
+                "When the Code Review job fails (its verdict met the --fail-on "
+                "threshold), its "
                 "digest carries an `ai_review` object listing the reviewer's "
                 "findings (path/line/body). Read each cited file with read_file "
                 "to confirm the finding is a real defect, and when the fix is "
@@ -172,8 +173,9 @@ workflow = Workflow.Config(
                 "python3 -m praktika review --provider bedrock-openai "
                 "--model global.openai.gpt-6.1-sol --reasoning-effort high "
                 "--timeout 180 "
-                "--prompt ./ci/prompts/code_review.md --fail-for-draft-pr "
-                "--fail-on-blocking --enable-approve"
+                "--prompt ./ci/prompts/code_review.md --prompt-from-base "
+                "--fail-for-draft-pr --fail-on blocking "
+                "--enable-approve --request-changes-on blocking"
             ),
             allow_failure=True,
             enable_gh_auth=True,

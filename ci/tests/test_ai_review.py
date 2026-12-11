@@ -190,7 +190,7 @@ def _stub_info(pr_number=42, pr_is_draft=False, rerun_count=0):
     return SimpleNamespace(
         pr_number=pr_number, pr_title="t", pr_body="b",
         pr_url="http://x", sha="deadbeef", pr_is_draft=pr_is_draft,
-        rerun_count=rerun_count,
+        rerun_count=rerun_count, base_branch="main", repo_name="acme/repo",
     )
 
 
@@ -219,7 +219,7 @@ def test_review_end_to_end_applies_all_actions(monkeypatch):
     threads = [_thread("t-bot", "review-bot")]
     review_json = {
         "change_summary": "Adds a widget.",
-        "verdict": "issues_found",
+        "verdict": "P1",
         "summary_md": "#### Findings\nlooks ok",
         "inline_findings": [{"path": "a.py", "line": 3, "body": "nit"}],
         "thread_actions": [{"thread_id": "t-bot", "action": "resolve"}],
@@ -239,7 +239,7 @@ def test_review_end_to_end_applies_all_actions(monkeypatch):
 
     body = posted["review"]
     assert body.startswith("---\n\n### Code Review\n\n")
-    assert "**Result:** ⚠️ Issues found" in body
+    assert "**Result:** 🔴 P1 — high" in body
     assert "**What changed:** Adds a widget." in body
     assert "#### Findings\nlooks ok" in body
     assert posted["inline"] == 1
@@ -384,7 +384,7 @@ def test_review_skips_when_not_a_pr(monkeypatch, pr_number):
 def _blocking_review_json():
     return {
         "change_summary": "Adds a widget.",
-        "verdict": "blocking_issues",
+        "verdict": "blocking",
         "summary_md": "#### Findings\nnull deref",
         "inline_findings": [
             {"path": "a.py", "line": 3, "body": "this can deref None"}
@@ -411,7 +411,7 @@ def test_review_ext_carries_structured_outcome(monkeypatch):
     result = ai_review.review(args)
 
     ext = result.ext["ai_review"]
-    assert ext["verdict"] == "blocking_issues"
+    assert ext["verdict"] == "blocking"
     assert ext["change_summary"] == "Adds a widget."
     assert ext["findings"] == [
         {"path": "a.py", "line": 3, "body": "this can deref None"}
@@ -421,33 +421,119 @@ def test_review_ext_carries_structured_outcome(monkeypatch):
 def test_blocking_verdict_stays_ok_without_flag(monkeypatch):
     _wire_common(monkeypatch, _blocking_review_json(), [])
     _wire_posts_ok(monkeypatch)
-    # No fail_on_blocking attribute at all — must default to advisory (OK).
+    # No fail_on attribute at all — must default to advisory (OK).
     args = SimpleNamespace(provider="stub", model="", prompt="", dry_run=False)
     result = ai_review.review(args)
     assert result.is_ok()
-    assert result.ext["ai_review"]["verdict"] == "blocking_issues"
+    assert result.ext["ai_review"]["verdict"] == "blocking"
 
 
-def test_blocking_verdict_fails_with_flag(monkeypatch):
+def test_verdict_fails_when_it_meets_fail_on_threshold(monkeypatch):
     _wire_common(monkeypatch, _blocking_review_json(), [])
     _wire_posts_ok(monkeypatch)
     args = SimpleNamespace(
-        provider="stub", model="", prompt="", dry_run=False, fail_on_blocking=True
+        provider="stub", model="", prompt="", dry_run=False, fail_on="blocking"
     )
     result = ai_review.review(args)
     assert result.status == result.Status.FAIL
-    assert result.ext["ai_review"]["verdict"] == "blocking_issues"
+    assert result.ext["ai_review"]["verdict"] == "blocking"
 
 
-def test_non_blocking_verdict_ok_even_with_flag(monkeypatch):
-    review_json = dict(_blocking_review_json(), verdict="issues_found")
+def test_verdict_below_fail_on_threshold_stays_ok(monkeypatch):
+    # A P1 verdict with --fail-on blocking is below the bar, so the job stays OK.
+    review_json = dict(_blocking_review_json(), verdict="P1")
     _wire_common(monkeypatch, review_json, [])
     _wire_posts_ok(monkeypatch)
     args = SimpleNamespace(
-        provider="stub", model="", prompt="", dry_run=False, fail_on_blocking=True
+        provider="stub", model="", prompt="", dry_run=False, fail_on="blocking"
     )
     result = ai_review.review(args)
     assert result.is_ok()
+
+
+def test_lower_fail_on_threshold_fails_on_a_lesser_verdict(monkeypatch):
+    # The same P1 verdict fails once the threshold is lowered to P2 (P1 ⊒ P2).
+    review_json = dict(_blocking_review_json(), verdict="P1")
+    _wire_common(monkeypatch, review_json, [])
+    _wire_posts_ok(monkeypatch)
+    args = SimpleNamespace(
+        provider="stub", model="", prompt="", dry_run=False, fail_on="P2"
+    )
+    result = ai_review.review(args)
+    assert result.status == result.Status.FAIL
+
+
+def test_request_changes_fires_when_verdict_meets_threshold(monkeypatch):
+    _wire_common(monkeypatch, _blocking_review_json(), [])
+    _wire_posts_ok(monkeypatch)
+    calls = {}
+    monkeypatch.setattr(
+        GH, "request_changes_pr",
+        classmethod(lambda cls, body, commit_id=None, **k: calls.update({"rc": body}) or True),
+    )
+    monkeypatch.setattr(
+        GH, "approve_pr",
+        classmethod(lambda cls, **k: calls.update({"approve": True}) or True),
+    )
+    args = SimpleNamespace(
+        provider="stub", model="", prompt="", dry_run=False,
+        request_changes_on="blocking", enable_approve=True,
+    )
+    result = ai_review.review(args)
+    # Blocking verdict meets the threshold → REQUEST_CHANGES, never APPROVE.
+    assert "rc" in calls and "approve" not in calls
+    assert result.is_ok()
+
+
+def test_clean_verdict_approves_and_dismisses(monkeypatch):
+    review_json = dict(_blocking_review_json(), verdict="no_issues", inline_findings=[])
+    _wire_common(monkeypatch, review_json, [])
+    _wire_posts_ok(monkeypatch)
+    calls = {}
+    monkeypatch.setattr(
+        GH, "request_changes_pr",
+        classmethod(lambda cls, body, commit_id=None, **k: calls.update({"rc": True}) or True),
+    )
+    monkeypatch.setattr(
+        GH, "approve_pr",
+        classmethod(lambda cls, commit_id=None, **k: calls.update({"approve": True}) or True),
+    )
+    args = SimpleNamespace(
+        provider="stub", model="", prompt="", dry_run=False,
+        request_changes_on="blocking", enable_approve=True,
+    )
+    result = ai_review.review(args)
+    # Clean verdict, below the request-changes bar → APPROVE (dismisses a prior
+    # REQUEST_CHANGES), not REQUEST_CHANGES.
+    assert "approve" in calls and "rc" not in calls
+    assert result.is_ok()
+
+
+def test_prompt_from_base_reads_base_branch(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        ai_review.Shell, "get_output_or_raise",
+        classmethod(lambda cls, cmd, verbose=False: captured.update({"cmd": cmd}) or "BASE GUIDANCE"),
+    )
+    captured_content = {}
+    orig_build = ai_review._build_user_content
+    monkeypatch.setattr(
+        ai_review, "_build_user_content",
+        lambda info, diff, threads, project_prompt: captured_content.update(
+            {"prompt": project_prompt}
+        ) or orig_build(info, diff, threads, project_prompt),
+    )
+    _wire_common(monkeypatch, dict(_blocking_review_json(), verdict="no_issues",
+                                   inline_findings=[]), [])
+    _wire_posts_ok(monkeypatch)
+    args = SimpleNamespace(
+        provider="stub", model="", prompt="ci/prompts/code_review.md",
+        prompt_from_base=True, dry_run=False,
+    )
+    ai_review.review(args)
+    # The prompt came from the base-branch fetch, not the local checkout.
+    assert "contents/ci/prompts/code_review.md?ref=" in captured["cmd"]
+    assert captured_content["prompt"] == "BASE GUIDANCE"
 
 
 def test_review_ext_caps_findings(monkeypatch):

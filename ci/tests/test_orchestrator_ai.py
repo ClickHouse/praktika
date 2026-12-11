@@ -192,7 +192,7 @@ def test_failed_change_carries_ai_review_digest():
     advisor can act on the reviewer's findings."""
     job = _job("Code Review", "failure")
     ai_review = {
-        "verdict": "blocking_issues",
+        "verdict": "blocking",
         "change_summary": "adds a widget",
         "summary_md": "null deref",
         "findings": [{"path": "a.py", "line": 3, "body": "derefs None"}],
@@ -200,7 +200,7 @@ def test_failed_change_carries_ai_review_digest():
     job.result = {
         "name": "Code Review",
         "status": "FAIL",
-        "info": "verdict=blocking_issues findings=1",
+        "info": "verdict=blocking findings=1",
         "ext": {"ai_review": ai_review},
     }
     state = _state([job])
