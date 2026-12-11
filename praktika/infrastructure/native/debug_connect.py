@@ -87,13 +87,14 @@ def _acquire_slot():
         return None  # uncapped
     try:
         os.makedirs(_SLOT_DIR, exist_ok=True)
-        # Sticky (1777) + world-writable: shared by ttyd (root) and direct-ssh
-        # (ec2-user), but the sticky bit stops a non-owner from rm'ing+recreating
-        # another user's slot file (e.g. replacing it with a symlink). This process
-        # (and ttyd) runs as ROOT, so a plain 0777 dir would let an unprivileged
-        # local account (e.g. the caddy service) plant a symlink that the root
-        # os.open below follows into an arbitrary file.
-        os.chmod(_SLOT_DIR, 0o1777)
+        # World-writable: shared by ttyd (root) and direct-ssh (ec2-user). NOT
+        # sticky on purpose — a sticky world-writable dir triggers Linux
+        # fs.protected_regular, which makes root's O_CREAT reopen of a slot file an
+        # ec2-user created fail with EACCES (file owner != dir owner and != opener),
+        # so cross-user slot sharing would falsely report "capacity exhausted". The
+        # symlink-follow risk the sticky bit would guard against is already closed
+        # by O_NOFOLLOW on the open below.
+        os.chmod(_SLOT_DIR, 0o777)
     except OSError:
         return None  # can't set up slots -> fail open rather than block maintainers
     for i in range(n):
