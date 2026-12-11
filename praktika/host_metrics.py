@@ -123,6 +123,10 @@ class HostMetricsCollector:
         # when /proc/vmstat has no oom_kill field (older kernels).
         self._oom_kill_start: Optional[int] = None
         self._oom_kill_end: Optional[int] = None
+        # Realtime epoch captured when the counter baseline is taken (job start),
+        # used to scope the kernel-log OOM lookup to THIS job's run so a prior
+        # job's OOM still in the journal isn't mis-attributed. None until start().
+        self._oom_kill_since_ts: Optional[float] = None
         # Monotonic start reference and the true elapsed span, used as the job
         # duration so stall% is normalized by real wall time (not by the last
         # sample timestamp, which lags when the sampler is starved under load).
@@ -161,6 +165,9 @@ class HostMetricsCollector:
         self._t0 = time.monotonic()
         self._psi_start = self._read_psi()
         self._oom_kill_start = self._read_oom_kill()
+        # Boundary for the end-of-job kernel-log OOM scan (see runner
+        # _attach_oom_evidence): realtime epoch, matches journald's clock.
+        self._oom_kill_since_ts = time.time()
         self._thread = threading.Thread(target=self._run, name="host-metrics", daemon=True)
         self._thread.start()
         print(
@@ -524,6 +531,10 @@ class HostMetricsCollector:
             # durable signal; the runner surfaces it (and the kernel evidence) on
             # the Result.
             result["oom_kill"] = oom_kill
+            # Job-start boundary so the runner's kernel-log scan only considers
+            # OOM lines from this job's run, not a predecessor's still in the ring.
+            if self._oom_kill_since_ts is not None:
+                result["oom_kill_since_ts"] = self._oom_kill_since_ts
         return result
 
     @staticmethod

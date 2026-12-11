@@ -736,18 +736,31 @@ class Runner:
         Returns ``True`` if the kill should fail the job, ``False`` if it was an
         unrelated co-tenant (see ``_oom_kill_is_job_relevant``).
         """
-        peak = ""
         try:
             metrics = (result.ext or {}).get("metrics") or {}
+        except Exception:
+            metrics = {}
+        peak = ""
+        try:
             peaks = metrics.get("peaks") or {}
             if peaks.get("mem_gb") and metrics.get("mem_total_gb"):
                 peak = f" Peak RAM {peaks['mem_gb']}/{metrics['mem_total_gb']} GB."
         except Exception:
             peak = ""
+        # Scope the kernel-log scan to THIS job's run. journalctl -k returns the
+        # recent kernel ring, which on a quiet runner can span hours and still hold
+        # a PRIOR job's OOM; _oom_kill_is_job_relevant treats any non-ignored line
+        # it sees as current, so without a lower bound an earlier job's real OOM
+        # could fail a job whose only new kill was an ignored co-tenant. The metrics
+        # collector stamps the counter-baseline time (oom_kill_since_ts) at job
+        # start; bound --since to it (realtime epoch, same clock as journald).
+        since_ts = metrics.get("oom_kill_since_ts")
+        since = f"--since @{int(since_ts)} " if since_ts else ""
         kernel_log = ""
         try:
             kernel_log = (
-                Shell.get_output("journalctl -k --no-pager -n 2000 2>/dev/null") or ""
+                Shell.get_output(f"journalctl -k --no-pager {since}-n 2000 2>/dev/null")
+                or ""
             )
         except Exception:
             kernel_log = ""
