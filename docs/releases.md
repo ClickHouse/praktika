@@ -135,8 +135,10 @@ Before the first real (`dry_run=false`) release:
    `eu-north-1`) holding the PyPI API token. twine authenticates as `__token__`.
 2. **Push permission** for `praktika[bot]` to push the release tag and the
    post-release version-bump commit to `main` (bypassing branch protection).
-3. **Deploy** the IAM change granting the release runner SSM read on the token —
-   `_RUNNER_ALLOWED_SSM_PARAMETERS` in `ci/infrastructure/projects.py`.
+3. **Deploy** the IAM change granting SSM read on the token to **trusted runners
+   only** — `_TRUSTED_RUNNER_ALLOWED_SSM_PARAMETERS` in
+   `ci/infrastructure/projects.py`. Untrusted `pr-*` pools (which run fork PR
+   code) are not granted it; the release runs on a trusted pool.
 
 ## packages/ S3 layout
 

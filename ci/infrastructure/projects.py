@@ -123,9 +123,17 @@ def _image_builders():
 
 _IMAGE_BUILDERS = _image_builders()
 _IMAGE_BUILDERS_BY_NAME = {builder.name: builder for builder in _IMAGE_BUILDERS}
+# SSM parameters every runner may read — needed broadly (CI DB connection, docker
+# registry creds). Granted to all pools, trusted and untrusted alike.
 _RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_CI_DB_CONNECTION,
     SECRET_DOCKER_REGISTRY,
+]
+# Trusted-only SSM parameters, tiered like the S3 prefixes below: untrusted pr-*
+# pools (which run fork PR code) are NOT granted these. The PyPI release token
+# must never be readable by fork code; the release runs on a trusted (non-pr)
+# pool. Applied in _runner_pool only when `untrusted` is False.
+_TRUSTED_RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_PYPI_TOKEN,  # read by ci/scripts/release.py to twine-upload releases
 ]
 _RUNNER_ALLOWED_SECRETS = []
@@ -216,6 +224,11 @@ def _runner_pool(
         if untrusted
         else _TRUSTED_RUNNER_S3_PREFIXES_READONLY
     )
+    # SSM parameters are tiered the same way: trusted pools additionally get the
+    # trusted-only set (e.g. the PyPI release token), untrusted pr-* pools do not.
+    ssm_parameters = list(_RUNNER_ALLOWED_SSM_PARAMETERS)
+    if not untrusted:
+        ssm_parameters += _TRUSTED_RUNNER_ALLOWED_SSM_PARAMETERS
     # Praktika is developed in this repo, so by default these pools install
     # Praktika at run time from each run's own checkout (`runtime_source="."`)
     # instead of the AMI-baked version — a PR's Praktika changes are tested by
@@ -236,7 +249,7 @@ def _runner_pool(
         # transient over-provisioning for the lowest queue wait time.
         scale_coefficient=1.0,
         image_builder=_IMAGE_BUILDERS_BY_NAME[image_builder],
-        allowed_ssm_parameters=list(_RUNNER_ALLOWED_SSM_PARAMETERS),
+        allowed_ssm_parameters=ssm_parameters,
         allowed_secrets=list(_RUNNER_ALLOWED_SECRETS),
         allowed_s3_prefixes=list(s3_rw),
         allowed_s3_prefixes_readonly=list(s3_ro),
