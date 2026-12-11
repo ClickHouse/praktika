@@ -111,6 +111,19 @@ analytics/tables/v1/job_runs/
   rows — fabricate results, inflate counts, inject large `raw_text`. Same disposition
   as the PR→PR `final.json` case: a job result is untrusted input, never an authz
   signal. It is quarantined by the `trust` column and never reaches a trusted gate.
+- **Accepted (known gap): cross-tier `result_id` shadowing.** `result_id` is derived
+  from producer-controlled fields, so in principle a PR job could submit a
+  `trust='pr'` row under a *trusted* execution's `result_id`; because the ingestion
+  MERGE matches on `result_id` alone (insert-only), the later genuine trusted row
+  would be treated as already-present and dropped, hiding it from `trust='trusted'`
+  queries. **Not fixed, by decision** — exploiting it requires predicting a future
+  trusted run's `result_id` (which hashes in the check-run `run_id`, effectively
+  unguessable) *and* landing the squat before the trusted row is ingested, so it is
+  not a practical attack. If this ever needs closing, the cheap fix is to make
+  `(trust, result_id)` the identity key for dedup + MERGE — `trust` is worker-stamped
+  from the write-Deny'd source prefix and cannot be forged, so the two tiers become
+  non-colliding namespaces. (Producer-controlled fields like `workflow_name` or
+  `pr_number` can't serve this role — an attacker forges them to match the victim.)
 - **Cheap hardening the ingestion worker should do anyway:** strict schema
   enforcement (reject malformed rows), bound `raw_text` length, cap rows-per-job and
   bytes-per-object to blunt storage-abuse, and redact secrets before any `raw_text`
