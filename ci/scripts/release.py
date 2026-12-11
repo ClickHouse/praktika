@@ -71,8 +71,14 @@ def _set_pyproject_version(new_version: str) -> None:
     open(_PYPROJECT, "w", encoding="utf-8").write(new_text)
 
 
-def _latest_release_tag() -> str:
-    """The greatest existing `v<X.Y.Z>` tag by version, or "" if none."""
+def _latest_release_tag(before_version: str = "") -> str:
+    """The greatest existing `v<X.Y.Z>` tag by version, or "" if none.
+
+    With `before_version`, only tags strictly below it are considered — used for
+    the changelog base so the version being released is never its own base (which
+    on a resume would compare the tag to itself and yield empty release notes).
+    """
+    limit = version_key(before_version) if before_version else None
     best_key, best_tag = None, ""
     for tag in Git.get_tags():
         if not tag.startswith("v"):
@@ -80,6 +86,8 @@ def _latest_release_tag() -> str:
         try:
             key = version_key(tag[1:])
         except ValueError:
+            continue
+        if limit is not None and key >= limit:
             continue
         if best_key is None or key > best_key:
             best_key, best_tag = key, tag
@@ -263,7 +271,11 @@ def main():
     release_version = current_praktika_version()
     tag = f"v{release_version}"
     head_sha = Git.get_commit_sha("HEAD")
+    # `latest` (greatest tag overall) is for the guard; `prev_release` (greatest
+    # tag strictly below this version) is the changelog base — so a resume at the
+    # same commit doesn't pick its own tag as the base and emit empty notes.
     latest = _latest_release_tag()
+    prev_release = _latest_release_tag(before_version=release_version)
 
     if Git.tag_exists(tag):
         # Resuming an already-cut release. The build below comes from the current
@@ -291,10 +303,10 @@ def main():
         )
 
     next_version = bump_version(release_version, bump)
-    changelog = _changelog(latest, head_sha, repo)
+    changelog = _changelog(prev_release, head_sha, repo)
 
     print(
-        f"Release plan: {latest or '(none)'} -> {tag} from {head_sha[:12]} "
+        f"Release plan: {prev_release or '(none)'} -> {tag} from {head_sha[:12]} "
         f"(next dev version {next_version})"
     )
     print(changelog)
@@ -305,8 +317,8 @@ def main():
             status=Result.Status.OK,
             info=(
                 f"DRY RUN — would release {tag} from {head_sha[:12]} "
-                f"(latest={latest or 'none'}; next dev {next_version}). "
-                f"No changes made.\n\n{changelog}"
+                f"(changelog since {prev_release or 'start'}; next dev "
+                f"{next_version}). No changes made.\n\n{changelog}"
             ),
         ).complete_job()
         return
