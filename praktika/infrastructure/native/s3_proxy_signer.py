@@ -12,6 +12,7 @@ buckets named in PRAKTIKA_S3_PROXY_BUCKETS (space-separated allowlist).
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 import boto3
 from botocore.exceptions import ClientError
@@ -42,7 +43,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _target(self):
         path = self.path.split("?", 1)[0].lstrip("/")
         bucket, _, key = path.partition("/")
-        return bucket, key
+        # The request path is percent-encoded; the frontend runs each path
+        # segment through encodeURIComponent, so a REF/branch with a slash
+        # (e.g. ci/nightly-fuzz-job) arrives as %2F. Decode it back into the
+        # real S3 key, or boto3 signs a literal "%2F" and S3 404s.
+        return bucket, unquote(key)
 
     def _s3_kwargs(self, bucket, key):
         kwargs = {"Bucket": bucket, "Key": key}
