@@ -41,9 +41,14 @@ rm -f pyproject.toml.bak
 python3 -m build --wheel --outdir bootstrap/dist/ ./bootstrap
 
 WHEEL="$(ls bootstrap/dist/praktika_controller-*-py3-none-any.whl)"
+WHEEL_NAME="$(basename "${WHEEL}")"
 echo "Built wheel: ${WHEEL}"
 
-# pip reads the real version from the wheel's dist-info metadata; the 0.0.0 in
-# the key is a fixed, version-less placeholder for the floating alias.
+# Immutable, as-built copy under its real dev-version filename, so a specific
+# head build stays pinnable (e.g. packages/praktika_controller-0.1.35.dev0+g<sha>-...whl).
+aws s3 cp "${WHEEL}" "${S3_BUCKET}/packages/${WHEEL_NAME}"
+
+# Floating head alias. pip reads the real version from the wheel's dist-info
+# metadata; the 0.0.0 in the key is a fixed, version-less placeholder.
 aws s3 cp "${WHEEL}" \
   "${S3_BUCKET}/packages/head/praktika_controller-0.0.0-py3-none-any.whl"
