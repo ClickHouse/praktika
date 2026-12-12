@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from .interactive import UserPrompt
-from .version import current_praktika_version
+from .version import current_praktika_version, release_version
 
 
 PRAKTIKA_MARKERS = {
@@ -665,16 +665,16 @@ def _infrastructure_template(answers: InitAnswers) -> str:
         _PROJECT_S3_PREFIXES_READONLY = [f"{{Settings.S3_ARTIFACT_BUCKET}}/runs/*"]
 
 
-        # until published in pip
-        _PRAKTIKA_PACKAGE_BASE_URL = (
-            "https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages"
-        )
-        # praktika and praktika-controller are versioned in lockstep (single
-        # source of truth), so one pinned version drives both wheels.
-        _PRAKTIKA_VERSION = "{current_praktika_version()}"
-        _PRAKTIKA_WHL = f"{{_PRAKTIKA_PACKAGE_BASE_URL}}/praktika-{{_PRAKTIKA_VERSION}}-py3-none-any.whl"
+        # praktika installs from PyPI; praktika-controller (not published to
+        # PyPI) installs from its versioned S3 wheel. Both are versioned in
+        # lockstep, so one pinned version drives both. When this was generated
+        # from a head/dev praktika (X.Y.Z.devN+gsha) the pin is the release it
+        # targets (X.Y.Z), which must be published before the pin resolves.
+        _PRAKTIKA_VERSION = "{release_version(current_praktika_version())}"
+        _PRAKTIKA_PACKAGE = f"praktika[infrastructure]=={{_PRAKTIKA_VERSION}}"
         _PRAKTIKA_CONTROLLER_WHL = (
-            f"{{_PRAKTIKA_PACKAGE_BASE_URL}}/praktika_controller-{{_PRAKTIKA_VERSION}}-py3-none-any.whl"
+            "https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages/"
+            f"praktika_controller-{{_PRAKTIKA_VERSION}}-py3-none-any.whl"
         )
 
 
@@ -689,7 +689,7 @@ def _infrastructure_template(answers: InitAnswers) -> str:
                     packages=[
                         "pytest>=7.0.0",
                         "pytest-reportlog>=0.4.0",
-{optional_ai_package}                        f"praktika[infrastructure] @ {{_PRAKTIKA_WHL}}",
+{optional_ai_package}                        _PRAKTIKA_PACKAGE,
                     ],
                     description="CI runtime venv",
                 ),
@@ -742,7 +742,7 @@ def _infrastructure_template(answers: InitAnswers) -> str:
         PROJECTS = [
             CloudInfrastructure.Config(
                 name=Settings.PROJECT_NAME,
-                min_praktika_version="{current_praktika_version()}",
+                min_praktika_version="{release_version(current_praktika_version())}",
                 vpcs=[
                     VPC.Config(
                         subnets=[

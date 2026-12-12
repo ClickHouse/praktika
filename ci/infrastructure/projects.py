@@ -1,6 +1,10 @@
 from praktika.infrastructure.cloud import CloudInfrastructure
 from praktika.infrastructure import Components, ImageBuilder, Storage, VPC
-from ci.settings.settings import SECRET_CI_DB_CONNECTION, SECRET_DOCKER_REGISTRY
+from ci.settings.settings import (
+    SECRET_CI_DB_CONNECTION,
+    SECRET_DOCKER_REGISTRY,
+    SECRET_PYPI_TOKEN,
+)
 
 
 _PRAKTIKA_PACKAGE_BASE_URL = (
@@ -20,18 +24,20 @@ _PRAKTIKA_CONTROLLER_BASE_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/"
     f"praktika_controller-{_PRAKTIKA_BASE_VERSION}-py3-none-any.whl"
 )
-# The latest controller wheel uses the same fixed, version-less "latest" S3
-# location as praktika. MainCI publish scripts also mirror it to a major.minor
-# compat version.
-_PRAKTIKA_CONTROLLER_LATEST_WHL_NAME = "praktika_controller-0.0.0-py3-none-any.whl"
+# Consumers that track main install from the fixed, version-less "head" alias
+# that every merge publishes (ci/scripts/publish_*_wheel.sh). This is the EDGE
+# channel; the release workflow publishes versioned keys + a packages/<compat>/
+# minor-series alias instead, so follow head/ here to keep tracking main. See
+# docs/releases.md.
+_PRAKTIKA_CONTROLLER_HEAD_WHL_NAME = "praktika_controller-0.0.0-py3-none-any.whl"
 _PRAKTIKA_CONTROLLER_WHL = (
-    f"{_PRAKTIKA_PACKAGE_BASE_URL}/latest/{_PRAKTIKA_CONTROLLER_LATEST_WHL_NAME}"
+    f"{_PRAKTIKA_PACKAGE_BASE_URL}/head/{_PRAKTIKA_CONTROLLER_HEAD_WHL_NAME}"
 )
 # The S3/debug proxy pip-installs praktika at boot and runs the SigV4 signer +
-# live-debug wrapper as modules (no inlining). Track the version-less "latest"
+# live-debug wrapper as modules (no inlining). Track the version-less "head"
 # alias so the proxy follows main like the controller runtime does.
-_PRAKTIKA_LATEST_WHL = (
-    f"{_PRAKTIKA_PACKAGE_BASE_URL}/latest/praktika-0.0.0-py3-none-any.whl"
+_PRAKTIKA_HEAD_WHL = (
+    f"{_PRAKTIKA_PACKAGE_BASE_URL}/head/praktika-0.0.0-py3-none-any.whl"
 )
 _RUNTIME_BASE_VENV = "praktika-runtime"
 
@@ -117,9 +123,18 @@ def _image_builders():
 
 _IMAGE_BUILDERS = _image_builders()
 _IMAGE_BUILDERS_BY_NAME = {builder.name: builder for builder in _IMAGE_BUILDERS}
+# SSM parameters every runner may read — needed broadly (CI DB connection, docker
+# registry creds). Granted to all pools, trusted and untrusted alike.
 _RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_CI_DB_CONNECTION,
     SECRET_DOCKER_REGISTRY,
+]
+# Trusted-only SSM parameters, tiered like the S3 prefixes below: untrusted pr-*
+# pools (which run fork PR code) are NOT granted these. The PyPI release token
+# must never be readable by fork code; the release runs on a trusted (non-pr)
+# pool. Applied in _runner_pool only when `untrusted` is False.
+_TRUSTED_RUNNER_ALLOWED_SSM_PARAMETERS = [
+    SECRET_PYPI_TOKEN,  # read by ci/scripts/release.py to twine-upload releases
 ]
 _RUNNER_ALLOWED_SECRETS = []
 # Per-trust-tier runner S3 scopes, as positive allow-lists (no Deny carve-outs):
@@ -209,6 +224,11 @@ def _runner_pool(
         if untrusted
         else _TRUSTED_RUNNER_S3_PREFIXES_READONLY
     )
+    # SSM parameters are tiered the same way: trusted pools additionally get the
+    # trusted-only set (e.g. the PyPI release token), untrusted pr-* pools do not.
+    ssm_parameters = list(_RUNNER_ALLOWED_SSM_PARAMETERS)
+    if not untrusted:
+        ssm_parameters += _TRUSTED_RUNNER_ALLOWED_SSM_PARAMETERS
     # Praktika is developed in this repo, so by default these pools install
     # Praktika at run time from each run's own checkout (`runtime_source="."`)
     # instead of the AMI-baked version — a PR's Praktika changes are tested by
@@ -229,7 +249,7 @@ def _runner_pool(
         # transient over-provisioning for the lowest queue wait time.
         scale_coefficient=1.0,
         image_builder=_IMAGE_BUILDERS_BY_NAME[image_builder],
-        allowed_ssm_parameters=list(_RUNNER_ALLOWED_SSM_PARAMETERS),
+        allowed_ssm_parameters=ssm_parameters,
         allowed_secrets=list(_RUNNER_ALLOWED_SECRETS),
         allowed_s3_prefixes=list(s3_rw),
         allowed_s3_prefixes_readonly=list(s3_ro),
@@ -454,7 +474,7 @@ _s3_proxy = Components.S3Proxy(
     tailscale_oauth_client_id_ssm="/praktika/tailscale/oauth-client-id",
     tailscale_oauth_client_secret_ssm="/praktika/tailscale/oauth-client-secret",
     # Signer + live-debug wrapper run from this wheel (installed at boot).
-    praktika_wheel=_PRAKTIKA_LATEST_WHL,
+    praktika_wheel=_PRAKTIKA_HEAD_WHL,
     # proxied_buckets defaults to every project Storage bucket.
 )
 

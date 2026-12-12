@@ -1,31 +1,55 @@
 #!/bin/bash
-# Build the praktika wheel and upload it to the versioned S3 key the
-# orchestrator + runner pools install from. Driven by the
-# "Publish wheel" job in ci/workflows/praktika_push.py on push to main.
+# Build the praktika wheel and publish it to the floating "head" S3 alias that
+# consumers tracking main (controller runtime, S3/debug proxy) install from.
+# Driven by the "Publish wheel" job in ci/workflows/praktika_push.py on push to
+# main.
+#
+# This is the EDGE channel: every merge to main overwrites packages/head/. The
+# versioned keys and the packages/<compat>/ minor-series alias are owned by the
+# release workflow (ci/workflows/praktika_release.py), NOT by merges — a merge no
+# longer cuts a release. See docs/releases.md.
 set -euo pipefail
 
+S3_BUCKET="s3://praktika-artifacts-eu-north-1"
+
 # Publish only from main. main-test-* pushes run this job too (to exercise push
-# CI off-main) but must never overwrite the released wheels / latest aliases.
+# CI off-main) but must never overwrite the published head wheel.
 BRANCH="$(python3 -c 'from praktika.info import Info; print(Info().git_branch or "")')"
 if [ "${BRANCH}" != "main" ]; then
   echo "Skip publish: branch '${BRANCH}' is not main."
   exit 0
 fi
 
-VERSION="$(
-  python3 -c "from praktika.version import current_praktika_version; print(current_praktika_version())"
+# Stamp a PEP 440 dev/local version on the head wheel so two different head
+# builds never share a bare release version: "<toml-version>.dev0+g<sha>". The
+# toml version is the next, not-yet-released version, so this sorts just below
+# the eventual release of that version and uniquely identifies the build. The CI
+# checkout is an ephemeral snapshot, so mutating pyproject.toml in place is safe
+# and is NOT committed.
+HEAD_VERSION="$(python3 - <<'PY'
+from praktika.info import Info
+from praktika.version import current_praktika_version
+
+sha = (Info().sha or "")[:12]
+ver = current_praktika_version()
+print(f"{ver}.dev0+g{sha}" if sha else f"{ver}.dev0")
+PY
 )"
-PRAKTIKA_COMPAT_VERSION="$(
-  VERSION="${VERSION}" python3 -c 'import os; from praktika.version import compat_version; print(compat_version(os.environ["VERSION"]))'
-)"
+echo "Head wheel version: ${HEAD_VERSION}"
+
+# Rewrite only the [project] version line (column-0 `version = `; the ruff
+# `target-version` / mypy `python_version` lines are not anchored like this).
+sed -i.bak "s/^version = .*/version = \"${HEAD_VERSION}\"/" pyproject.toml
+rm -f pyproject.toml.bak
 
 python3 -m build --wheel --outdir dist/
-aws s3 cp "dist/praktika-${VERSION}-py3-none-any.whl" \
-  "s3://praktika-artifacts-eu-north-1/packages/praktika-${VERSION}-py3-none-any.whl"
 
-# Also mirror to fixed, version-less aliases. The 0.0.0 in the key is a
-# placeholder; pip reads the real version from the wheel's dist-info metadata.
-aws s3 cp "dist/praktika-${VERSION}-py3-none-any.whl" \
-  "s3://praktika-artifacts-eu-north-1/packages/latest/praktika-0.0.0-py3-none-any.whl"
-aws s3 cp "dist/praktika-${VERSION}-py3-none-any.whl" \
-  "s3://praktika-artifacts-eu-north-1/packages/${PRAKTIKA_COMPAT_VERSION}/praktika-0.0.0-py3-none-any.whl"
+# The wheel filename normalizes the local version, so glob rather than predict
+# it. Exactly one praktika wheel is produced into the fresh dist/.
+WHEEL="$(ls dist/praktika-*-py3-none-any.whl)"
+echo "Built wheel: ${WHEEL}"
+
+# pip reads the real version from the wheel's dist-info metadata; the 0.0.0 in
+# the key is a fixed, version-less placeholder for the floating alias.
+aws s3 cp "${WHEEL}" \
+  "${S3_BUCKET}/packages/head/praktika-0.0.0-py3-none-any.whl"

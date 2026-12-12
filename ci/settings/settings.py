@@ -41,6 +41,12 @@ DOCKER_BUILD_AMD_RUNS_ON = [RunnerLabels.SMALL_AMD]
 
 SECRET_DOCKER_REGISTRY = "praktika-docker-registry-connection"
 
+# PyPI API token for publishing releases (ci/scripts/release.py). SSM parameter
+# holding a token string; twine uploads with username "__token__". Provision the
+# parameter in AWS SSM; the release runner is granted read via
+# _RUNNER_ALLOWED_SSM_PARAMETERS in ci/infrastructure/projects.py.
+SECRET_PYPI_TOKEN = "praktika-pypi-token"
+
 # Runner controller heartbeat write interval, in seconds.
 HEARTBEAT_INTERVAL_S = 30
 # Maximum time a dispatched job may stay QUEUED before a runner heartbeat.
