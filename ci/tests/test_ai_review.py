@@ -477,7 +477,7 @@ def test_request_changes_fires_when_verdict_meets_threshold(monkeypatch):
     )
     args = SimpleNamespace(
         provider="stub", model="", prompt="", dry_run=False,
-        request_changes_on="blocking", enable_approve=True,
+        request_changes_on="blocking", approve_up_to="nits",
     )
     result = ai_review.review(args)
     # Blocking verdict meets the threshold → REQUEST_CHANGES, never APPROVE.
@@ -500,13 +500,54 @@ def test_clean_verdict_approves_and_dismisses(monkeypatch):
     )
     args = SimpleNamespace(
         provider="stub", model="", prompt="", dry_run=False,
-        request_changes_on="blocking", enable_approve=True,
+        request_changes_on="blocking", approve_up_to="nits",
     )
     result = ai_review.review(args)
     # Clean verdict, below the request-changes bar → APPROVE (dismisses a prior
     # REQUEST_CHANGES), not REQUEST_CHANGES.
     assert "approve" in calls and "rc" not in calls
     assert result.is_ok()
+
+
+def test_approve_up_to_ceiling_is_configurable(monkeypatch):
+    # A P3 verdict is above a `nits` ceiling (no approve) but at/below a `P3`
+    # ceiling (approve). No request-changes configured, so neither fires below.
+    review_json = dict(_blocking_review_json(), verdict="P3", inline_findings=[])
+    for ceiling, expect_approve in (("nits", False), ("P3", True)):
+        _wire_common(monkeypatch, review_json, [])
+        _wire_posts_ok(monkeypatch)
+        calls = {}
+        monkeypatch.setattr(
+            GH, "approve_pr",
+            classmethod(lambda cls, commit_id=None, **k: calls.update({"approve": True}) or True),
+        )
+        args = SimpleNamespace(
+            provider="stub", model="", prompt="", dry_run=False,
+            approve_up_to=ceiling,
+        )
+        ai_review.review(args)
+        assert ("approve" in calls) is expect_approve, ceiling
+
+
+def test_contradictory_gate_levels_are_rejected(monkeypatch):
+    # approve ceiling must be strictly below the request-changes / fail floors.
+    _wire_common(monkeypatch, dict(_blocking_review_json(), verdict="no_issues",
+                                   inline_findings=[]), [])
+    _wire_posts_ok(monkeypatch)
+    for rc_on, fail_on in (("P2", ""), ("", "P2"), ("P1", "P2")):
+        args = SimpleNamespace(
+            provider="stub", model="", prompt="", dry_run=False,
+            approve_up_to="P2", request_changes_on=rc_on, fail_on=fail_on,
+        )
+        with pytest.raises(ValueError, match="strictly less severe"):
+            ai_review.review(args)
+    # A strictly-lower ceiling is accepted.
+    monkeypatch.setattr(GH, "approve_pr", classmethod(lambda cls, **k: True))
+    args = SimpleNamespace(
+        provider="stub", model="", prompt="", dry_run=False,
+        approve_up_to="nits", request_changes_on="P3", fail_on="P3",
+    )
+    assert ai_review.review(args).is_ok()
 
 
 def test_prompt_from_base_reads_base_branch(monkeypatch):

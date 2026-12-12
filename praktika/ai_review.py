@@ -45,8 +45,12 @@ gates act on that verdict, both default-off and threshold-based:
   not in ``exclude_jobs``) sees the failure and tries to address the findings.
 * ``--request-changes-on {nits,P3,P2,P1,blocking}`` submits a GitHub
   REQUEST_CHANGES review at that threshold — a merge gate under branch
-  protection, held until a later clean run ``--enable-approve``\\ s and dismisses
-  it.
+  protection, held until a later run clean enough for ``--approve-up-to`` submits
+  an APPROVE and dismisses it.
+
+``--approve-up-to {no_issues,nits,P3,P2,P1}`` submits a GitHub APPROVE review
+when the verdict is no more severe than that ceiling (and the model did not
+exhaust its budget); default off (the job never approves).
 
 The structured outcome is always recorded on ``Result.ext['ai_review']``
 (verdict + findings) so the advisor can read what the reviewer flagged — the
@@ -415,6 +419,26 @@ def _meets_severity(verdict, threshold):
     return _SEVERITY_ORDER.index(verdict) >= _SEVERITY_ORDER.index(threshold)
 
 
+def _validate_gate_levels(approve_up_to, request_changes_on, fail_on):
+    """The approve ceiling must be strictly less severe than the request-changes
+    and fail thresholds; otherwise a single verdict could both approve and block
+    (or fail) the PR. Raises ValueError on such a contradictory configuration."""
+    if not approve_up_to:
+        return
+    approve_rank = _SEVERITY_ORDER.index(approve_up_to)
+    for flag, floor in (
+        ("--request-changes-on", request_changes_on),
+        ("--fail-on", fail_on),
+    ):
+        if floor and approve_rank >= _SEVERITY_ORDER.index(floor):
+            raise ValueError(
+                f"--approve-up-to {approve_up_to} must be strictly less severe "
+                f"than {flag} {floor}: a {floor} verdict would otherwise both "
+                f"approve and {'request changes on' if 'request' in flag else 'fail'} "
+                f"the same PR."
+            )
+
+
 def _investigation_footer(usage):
     """A short note on how much of the tool-call budget the review used, so a
     reader can tell whether the model had room to investigate the whole change.
@@ -638,19 +662,18 @@ def _apply_thread_actions(actions, threads, dry_run):
     return errors
 
 
-_APPROVABLE_VERDICTS = ("no_issues", "nits")
-
-
-def _apply_approve(verdict, commit_id, dry_run, exhausted=False):
-    """Submit a GitHub APPROVE review when --enable-approve is set and the
-    review is clean: the verdict is ``no_issues`` or ``nits`` (nits are
-    advisory, not blocking) and the model did not exhaust its investigation
-    budget. An exhausted review is incomplete, so it never approves even on a
-    clean verdict. Returns a list of write-error strings (empty on success)."""
-    if verdict not in _APPROVABLE_VERDICTS:
+def _apply_approve(verdict, approve_up_to, commit_id, dry_run, exhausted=False):
+    """Submit a GitHub APPROVE review when the verdict is no more severe than the
+    ``--approve-up-to`` ceiling (e.g. ``nits`` approves ``no_issues``/``nits``
+    but not ``P3``) and the model did not exhaust its investigation budget. An
+    exhausted review is incomplete, so it never approves even on a clean verdict.
+    Returns a list of write-error strings (empty on success)."""
+    # Approve only when the verdict sits at or below the ceiling on the severity
+    # scale — i.e. the ceiling is at least as severe as the verdict.
+    if not _meets_severity(approve_up_to, verdict):
         print(
             f"Not approving: verdict is {verdict or '(none)'} "
-            f"(only {' or '.join(_APPROVABLE_VERDICTS)} approve)"
+            f"(approve ceiling is {approve_up_to or '(off)'})"
         )
         return []
     if exhausted:
@@ -695,6 +718,12 @@ def _read_prompt_from_base(info, path):
 
 def review(args):
     """Gather PR context, consult the model, and apply the structured result."""
+    # Fail fast on a contradictory gate configuration, before any model work.
+    _validate_gate_levels(
+        getattr(args, "approve_up_to", "") or "",
+        getattr(args, "request_changes_on", "") or "",
+        getattr(args, "fail_on", "") or "",
+    )
     info = Info()
     if not info.pr_number or int(info.pr_number) <= 0:
         print("Not a PR — skipping AI review")
@@ -770,16 +799,19 @@ def review(args):
     verdict = review_data.get("verdict") or ""
     # Review-event gating. When --request-changes-on is set and the verdict meets
     # that threshold, submit REQUEST_CHANGES — a merge gate under branch
-    # protection. Otherwise, if approve is enabled and the review is clean,
-    # APPROVE, which also dismisses any REQUEST_CHANGES a previous run left. A
-    # verdict between the two (e.g. a P2 when request-changes is on blocking and
-    # approve wants nits) is left as a plain COMMENT: neither blocked nor approved.
+    # protection. Otherwise, if --approve-up-to is set and the verdict is no more
+    # severe than that ceiling, APPROVE, which also dismisses any REQUEST_CHANGES
+    # a previous run left. A verdict between the two (e.g. a P2 when
+    # request-changes is on blocking and approve-up-to is nits) is left as a
+    # plain COMMENT: neither blocked nor approved.
     request_changes_on = getattr(args, "request_changes_on", "") or ""
+    approve_up_to = getattr(args, "approve_up_to", "") or ""
     if _meets_severity(verdict, request_changes_on):
         errors += _apply_request_changes(verdict, info.sha, args.dry_run)
-    elif getattr(args, "enable_approve", False):
+    elif approve_up_to:
         errors += _apply_approve(
             verdict,
+            approve_up_to,
             info.sha,
             args.dry_run,
             exhausted=usage.exhausted,

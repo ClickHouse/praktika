@@ -393,14 +393,15 @@ def create_parser():
         ),
     )
     review_parser.add_argument(
-        "--enable-approve",
-        dest="enable_approve",
-        action="store_true",
-        default=False,
+        "--approve-up-to",
+        dest="approve_up_to",
+        choices=["no_issues", "nits", "P3", "P2", "P1"],
+        default="",
         help=(
-            "Submit a GitHub APPROVE review when the review is clean: verdict "
-            "`no_issues` or `nits` and the investigation budget was not "
-            "exhausted. Default off (the job never approves)."
+            "Submit a GitHub APPROVE review when the verdict is no more severe "
+            "than this ceiling (e.g. `nits` approves no_issues/nits but not P3) "
+            "and the investigation budget was not exhausted. Default off (the "
+            "job never approves)."
         ),
     )
     return parser
