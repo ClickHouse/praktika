@@ -14,6 +14,7 @@ calls `build_ubuntu_image(...)` / `build_awslinux_image(...)` from here.
 
 import base64
 import json
+import shlex
 from typing import Any, Dict, List, Optional
 
 from praktika.infrastructure import ImageBuilder
@@ -217,8 +218,11 @@ def _controller_runtime_component(
         "mkdir -p /opt/praktika /opt/praktika/work",
         # Plain `python3` resolves via /usr/local/bin/python3, pinned per distro
         # in the setup component (AL2023 -> 3.13 from dnf, Ubuntu -> 3.14 native).
+        # Requirements are shlex-quoted: they run through ExecuteBash, so an
+        # unquoted `pytest>=7.0.0` would be parsed as a `>` shell redirect, and
+        # `pkg[extra]` as a glob. (Matches the base-venv install path's quoting.)
         f"python3 -m pip install boto3 pyjwt cryptography requests{pip_args}",
-        f"python3 -m pip install{controller_pip_args} {controller_package}{pip_args}",
+        f"python3 -m pip install{controller_pip_args} {shlex.quote(controller_package)}{pip_args}",
     ]
     if host_praktika_package:
         # Host-install (no-venv) mode: bake the praktika *framework* into host
@@ -227,13 +231,13 @@ def _controller_runtime_component(
         # the same install option as the controller so distro quirks (Ubuntu
         # externally-managed env) are handled identically.
         commands.append(
-            f"python3 -m pip install{controller_pip_args} {host_praktika_package}{pip_args}"
+            f"python3 -m pip install{controller_pip_args} {shlex.quote(host_praktika_package)}{pip_args}"
         )
     if host_packages:
         # The project's own job dependencies (pytest, AI SDK, ...) that would
         # otherwise live in the base venv. In host-install mode praktika runs
         # from host python, so bake them into host python alongside it.
-        joined = " ".join(host_packages)
+        joined = " ".join(shlex.quote(pkg) for pkg in host_packages)
         commands.append(f"python3 -m pip install {joined}{pip_args}")
     return {
         "name": name,
