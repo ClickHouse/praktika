@@ -52,8 +52,17 @@ _BOT_EMAIL = "praktika[bot]@users.noreply.github.com"
 _PYPROJECT = "pyproject.toml"
 
 
-def _truthy(value) -> bool:
-    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+def _dry_run_requested(value) -> bool:
+    """Whether to run in dry-run. Fail safe: only an explicit, recognized false
+    value enables real publishing. A missing input (the local job runner does not
+    apply Workflow.Config defaults, and absent returns None) or an unrecognized
+    value stays in dry-run, so a release never happens by accident."""
+    v = str(value).strip().lower() if value is not None else ""
+    if v in ("false", "0", "no", "off"):
+        return False
+    if v not in ("true", "1", "yes", "on", ""):
+        print(f"WARNING: unrecognized dry_run={value!r}; staying in dry-run")
+    return True
 
 
 def _set_pyproject_version(new_version: str) -> None:
@@ -301,7 +310,7 @@ def main():
     sw = Utils.Stopwatch()
     info = Info()
     bump = Info.get_workflow_input_value("bump") or "patch"
-    dry_run = _truthy(Info.get_workflow_input_value("dry_run"))
+    dry_run = _dry_run_requested(Info.get_workflow_input_value("dry_run"))
 
     # Release only from main (the dispatch can be run on any ref via the GH UI).
     if info.git_branch != "main":
