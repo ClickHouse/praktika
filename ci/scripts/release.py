@@ -12,8 +12,8 @@ are built as `<version>.dev0+g<sha>`). In one run it:
      subject + GitHub-login author) for every commit since the previous tag,
   3. builds the praktika + praktika_controller wheels and publishes them to the
      versioned S3 keys plus the `<compat>/` minor-series alias,
-  4. uploads the praktika wheel to PyPI with twine (token from SSM,
-     Settings.SECRET_PYPI_TOKEN),
+  4. uploads the praktika and praktika_controller wheels to PyPI with twine
+     (token from SSM, Settings.SECRET_PYPI_TOKEN),
   5. pushes a commit to main bumping pyproject `version` to the next dev version
      (the `bump` input, default patch) so head builds advance past the release
      and the next release has a fresh version.
@@ -240,15 +240,20 @@ def _publish_wheels(release_version: str) -> str:
 
 
 def _publish_pypi(release_version: str) -> str:
-    """Upload the praktika wheel (built by release_publish_wheels.sh into dist/)
-    to PyPI with twine, authenticating with the PyPI API token from SSM.
+    """Upload the praktika and praktika_controller wheels (built by
+    release_publish_wheels.sh into dist/ and bootstrap/dist/) to PyPI with twine,
+    authenticating with the PyPI API token from SSM.
 
     The token is passed via the environment (TWINE_USERNAME/PASSWORD), never on
     the command line, so it stays out of the job log. --skip-existing makes a
     re-dispatch idempotent (PyPI forbids re-uploading a version)."""
-    wheel = f"dist/praktika-{release_version}-py3-none-any.whl"
-    if not os.path.isfile(wheel):
-        raise RuntimeError(f"wheel not found for PyPI upload: {wheel}")
+    wheels = [
+        f"dist/praktika-{release_version}-py3-none-any.whl",
+        f"bootstrap/dist/praktika_controller-{release_version}-py3-none-any.whl",
+    ]
+    for wheel in wheels:
+        if not os.path.isfile(wheel):
+            raise RuntimeError(f"wheel not found for PyPI upload: {wheel}")
 
     token = Info().get_secret(SECRET_PYPI_TOKEN).get_value()
     if not token:
@@ -257,13 +262,14 @@ def _publish_pypi(release_version: str) -> str:
     os.environ["TWINE_PASSWORD"] = token
     os.environ["TWINE_NON_INTERACTIVE"] = "1"
 
+    quoted = " ".join(shlex.quote(w) for w in wheels)
     if not Shell.check(
-        f"python3 -m twine upload --non-interactive --skip-existing {wheel}",
+        f"python3 -m twine upload --non-interactive --skip-existing {quoted}",
         strict=False,
         verbose=True,
     ):
         raise RuntimeError("twine upload to PyPI failed")
-    return f"published praktika=={release_version} to PyPI"
+    return f"published praktika + praktika-controller =={release_version} to PyPI"
 
 
 def _ensure_post_bump(released_version: str, next_version: str, repo: str) -> str:

@@ -45,8 +45,9 @@ workflow = Workflow.Config(
         Workflow.Config.InputConfig(
             name="dry_run",
             is_required=False,
-            default_value="true",
-            description="Dry run (true/false) - print the plan, make no changes",
+            default_value="false",
+            is_boolean=True,
+            description="Dry run - print the plan and make no changes",
         ),
     ],
     secrets=[

@@ -11,9 +11,10 @@ on:
         required: false
         default: patch
       dry_run:
-        description: Dry run (true/false) - print the plan, make no changes
+        description: Dry run - print the plan and make no changes
         required: false
-        default: true
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

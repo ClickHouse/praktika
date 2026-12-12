@@ -7,7 +7,7 @@ Praktika has two independent publish channels:
 - **release** — a cut release is an explicit, manually dispatched action. It
   releases the version currently in `pyproject.toml` (tags it, writes a changelog,
   creates a GitHub Release, publishes versioned wheels to S3 plus a `<compat>/`
-  minor-series alias, uploads `praktika` to PyPI), then pushes a commit bumping
+  minor-series alias, uploads `praktika` + `praktika-controller` to PyPI), then pushes a commit bumping
   `version` to the next dev version.
 
 Merging does **not** cut a release, and PRs do **not** need a version bump. The
@@ -19,7 +19,7 @@ to start a bigger version (e.g. a minor) early.
 ```
 merge to main ──> publish head wheel ─────────────> packages/head/        (every merge)
 dispatch Release ─> tag+changelog+GH Release ──────> packages/<ver>/ + <compat>/
-                 │                              └───> PyPI (praktika)       (on demand)
+                 │                              └───> PyPI (praktika + controller)  (on demand)
                  └─ then push "version → next dev" commit to main
 ```
 
@@ -83,11 +83,12 @@ instance-role credentials the S3 publish and SSM token read need).
 | Input | Default | Meaning |
 |---|---|---|
 | `bump` | `patch` | How to advance `version` **after** the release — `patch` / `minor` / `major` |
-| `dry_run` | `true` | Print the plan and make no changes |
+| `dry_run` | unchecked (`false`) | Checkbox; tick it to print the plan and make no changes |
 
-A plain dispatch (`dry_run=true`) resolves the version, builds the changelog, and
-prints the plan without mutating anything. Set `dry_run=false` to actually cut
-the release. The version released is **not** chosen by an input — it is whatever
+`dry_run` is a checkbox, **unchecked by default**, so a plain dispatch cuts the
+release. Tick it to resolve the version and print the changelog/plan without
+mutating anything. (A missing or malformed value — e.g. a non-UI run — fails safe
+to dry-run.) The version released is **not** chosen by an input — it is whatever
 `pyproject.toml` holds at main HEAD.
 
 ### What the job does (`ci/scripts/release.py`)
@@ -110,8 +111,8 @@ the release. The version released is **not** chosen by an input — it is whatev
    - the minor-series `packages/<major.minor>/…-0.0.0…` aliases — **only when this
      release is the newest in its `X.Y` series**, so resuming a superseded older
      release can't roll the alias back.
-5. **Publish to PyPI.** `twine upload` the `praktika` wheel (controller stays
-   S3-only). Auth is a PyPI API token read from SSM (see below); the token is
+5. **Publish to PyPI.** `twine upload` the `praktika` and `praktika-controller`
+   wheels. Auth is a PyPI API token read from SSM (see below); the token is
    passed to twine via the environment, never the command line. `--skip-existing`
    keeps reruns idempotent.
 6. **Bump next dev version.** Push a commit to `main` setting `version` to
