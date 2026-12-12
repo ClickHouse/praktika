@@ -51,10 +51,14 @@ Each one:
    next, not-yet-released version, so this sorts just below the eventual release
    of that version; the `+g<sha>` makes each head build uniquely identifiable.
 2. Builds the wheel.
-3. Uploads it to the fixed, version-less alias
-   `s3://<bucket>/packages/head/praktika-0.0.0-py3-none-any.whl` (and the
-   controller equivalent). The `0.0.0` is a placeholder — pip reads the real
-   version from the wheel metadata.
+3. Uploads it twice:
+   - under its **real dev-version filename**, kept immutable, so a specific head
+     build stays pinnable — `packages/praktika-<pyproject-version>.dev0+g<sha>-py3-none-any.whl`
+     (and the controller equivalent);
+   - to the fixed, version-less floating alias
+     `packages/head/praktika-0.0.0-py3-none-any.whl` (and the controller
+     equivalent) that consumers tracking main install from. The `0.0.0` is a
+     placeholder — pip reads the real version from the wheel metadata.
 
 `main-test-*` branches run these jobs too (to exercise push CI off-main) but
 self-gate and never overwrite the published head wheel.
@@ -151,6 +155,8 @@ Before the first real (`dry_run=false`) release:
 |---|---|---|
 | `packages/head/praktika-0.0.0…` | every merge | controller runtime, proxy |
 | `packages/head/praktika_controller-0.0.0…` | every merge | controller runtime |
+| `packages/praktika-<ver>.dev0+g<sha>…` | every merge | pinning an exact head build (immutable) |
+| `packages/praktika_controller-<ver>.dev0+g<sha>…` | every merge | pinning an exact head build (immutable) |
 | `packages/praktika-<ver>…` | release | baked AMI pin, reproducible installs |
 | `packages/praktika_controller-<ver>…` | release | images / user-data bootstrap |
 | `packages/<major.minor>/…-0.0.0…` | release | minor-series floating alias |
