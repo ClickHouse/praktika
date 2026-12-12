@@ -18,6 +18,11 @@ DEFAULT_BASE_VENV_ROOT = os.environ.get(
     "PRAKTIKA_BASE_VENV_ROOT",
     "/opt/praktika/base-venvs",
 )
+# Host-install (no-venv) mode: when a project bakes Praktika straight into host
+# python (no prebaked base venv, no runtime source) the controller runs it with
+# this interpreter. It is the per-distro symlink the image setup component keeps
+# pointed at the system python (AL2023 -> 3.13, Ubuntu -> 3.14).
+HOST_PYTHON = os.environ.get("PRAKTIKA_HOST_PYTHON", "/usr/local/bin/python3")
 
 
 def ensure_praktika_venv(
@@ -148,8 +153,12 @@ def resolve_praktika_runtime(
     base_venv_root: str | os.PathLike[str] | None = None,
     python_executable: str | os.PathLike[str] | None = None,
     log=None,
-) -> tuple[Path, str | None]:
+) -> tuple[Path | None, str | None]:
     """Resolve how to run Praktika for one task: returns ``(venv_dir, pythonpath)``.
+
+    ``venv_dir`` is None in host-install (no-venv) mode (no base venv, no source):
+    the caller runs Praktika with :data:`HOST_PYTHON` via :func:`praktika_command`.
+
 
     ``pythonpath`` is non-None only for the local-checkout case below; the caller
     puts it on ``PYTHONPATH`` so ``python -P -m praktika`` imports Praktika straight
@@ -179,6 +188,14 @@ def resolve_praktika_runtime(
             log.info("Running Praktika from checkout %s via PYTHONPATH", normalized)
         return base_dir, normalized
 
+    if not normalized and not base_venv:
+        # Host-install (no-venv) mode: Praktika is baked into host python at image
+        # build time (no base venv, no runtime source). Signal the caller with a
+        # None venv_dir -> run `HOST_PYTHON -m praktika` directly.
+        if log is not None:
+            log.info("Running Praktika from host python %s", HOST_PYTHON)
+        return None, None
+
     venv_dir = ensure_praktika_runtime(
         source,
         base_venv=base_venv,
@@ -190,16 +207,23 @@ def resolve_praktika_runtime(
     return venv_dir, None
 
 
-def praktika_command(venv_dir: str | os.PathLike[str], *args: str) -> list[str]:
+def praktika_command(
+    venv_dir: str | os.PathLike[str] | None, *args: str
+) -> list[str]:
     # Use safe path mode so the controller runs Praktika from the selected venv,
-    # without Python prepending the current working directory to sys.path.
-    return [str(Path(venv_dir) / "bin" / "python"), "-P", "-m", "praktika", *args]
+    # without Python prepending the current working directory to sys.path. A None
+    # venv_dir is host-install mode: run Praktika with the host interpreter.
+    python = HOST_PYTHON if venv_dir is None else str(Path(venv_dir) / "bin" / "python")
+    return [python, "-P", "-m", "praktika", *args]
 
 
 def venv_env(
-    venv_dir: str | os.PathLike[str], base_env: dict[str, str] | None = None
+    venv_dir: str | os.PathLike[str] | None, base_env: dict[str, str] | None = None
 ) -> dict[str, str]:
     env = dict(base_env or os.environ)
+    if venv_dir is None:
+        # Host-install mode: no venv to activate; host python is already on PATH.
+        return env
     env["VIRTUAL_ENV"] = str(venv_dir)
     env["PATH"] = f"{Path(venv_dir) / 'bin'}:{env.get('PATH', '')}"
     return env

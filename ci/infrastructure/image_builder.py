@@ -1,8 +1,35 @@
+"""Runner image recipe for this project.
+
+Scaffolded by `praktika init` and owned by the project — edit it freely. Every
+command that is baked into the CI runner AMI lives here (OS packages, the
+Praktika controller runtime + systemd service, the baked-image tests), so "what
+we really install" is visible and changeable in-repo rather than hidden behind a
+praktika convenience factory. The parent OS image is pinned to an SSM path below,
+so upgrading praktika can never silently move this project's OS.
+
+praktika provides only the deploy engine (`ImageBuilder.Config`, which turns the
+component list below into an AWS Image Builder recipe/pipeline/AMI). `projects.py`
+calls `build_ubuntu_image(...)` / `build_awslinux_image(...)` from here.
+"""
+
 import base64
 import json
 from typing import Any, Dict, List, Optional
 
-from ..image_builder import ImageBuilder
+from praktika.infrastructure import ImageBuilder
+
+# Parent-image SSM paths (AWS maintains the latest AMI id per region at each).
+# Pinned here so the distro + major version is a project choice; the latest patch
+# still resolves at deploy time. Bump the Ubuntu major here to move the OS.
+AMI_AL2023_ARM64 = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64"
+AMI_AL2023_X86_64 = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64"
+AMI_UBUNTU_26_04_ARM64 = "/aws/service/canonical/ubuntu/server/26.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
+AMI_UBUNTU_26_04_X86_64 = "/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+
+
+def _is_arm(instance_types: List[str]) -> bool:
+    family = (instance_types[0] if instance_types else "").split(".")[0]
+    return family.endswith("g")
 
 
 def _write_file_from_base64(path: str, content: str) -> str:
@@ -64,7 +91,36 @@ def _setup_component(name: str, *, with_docker: bool):
     }
 
 
-def _ubuntu_setup_component(name: str, *, with_docker: bool):
+# Baseline Ubuntu toolchain baked into every runner image. Surfaced as a module
+# constant (and the `packages` arg of `ubuntu_setup_component`) so a project can
+# see and extend the list from its own projects.py instead of it being hidden
+# inside praktika.
+UBUNTU_BASE_PACKAGES = [
+    "apt-transport-https",
+    "at",
+    "atop",
+    "binfmt-support",
+    "build-essential",
+    "ca-certificates",
+    "curl",
+    "git",
+    "gnupg",
+    "jq",
+    "lsb-release",
+    "moreutils",
+    "pigz",
+    "python3-dev",
+    "python3-pip",
+    "python3-venv",
+    "ripgrep",
+    "unzip",
+    "wget",
+    "zstd",
+]
+
+
+def _ubuntu_setup_component(name: str, *, with_docker: bool, packages=None):
+    pkg_list = " ".join(packages if packages is not None else UBUNTU_BASE_PACKAGES)
     commands = [
         _ROOT_FAST_MOUNT_COMMAND,
         "export DEBIAN_FRONTEND=noninteractive",
@@ -86,7 +142,7 @@ def _ubuntu_setup_component(name: str, *, with_docker: bool):
         # No qemu-user-static: each arch builds on its native runner pool and the
         # per-arch images are merged into a multi-arch manifest (see praktika/docker.py),
         # so there is no cross-arch emulation. It is also a virtual package on 26.04.
-        "DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends apt-transport-https at atop binfmt-support build-essential ca-certificates curl git gnupg jq lsb-release moreutils pigz python3-dev python3-pip python3-venv ripgrep unzip wget zstd",
+        f"DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends {pkg_list}",
         # Keep /usr/local/bin/python3 pointed at the distro interpreter so the shared
         # controller-runtime and base-venv components (which call plain `python3`)
         # resolve identically on Ubuntu and AL2023.
@@ -150,22 +206,40 @@ def _controller_runtime_component(
     controller_package: str,
     break_system_packages: bool = False,
     controller_install_option: str = "--force-reinstall",
+    host_praktika_package: str = "",
+    host_packages=None,
 ):
     pip_args = " --break-system-packages" if break_system_packages else ""
     controller_pip_args = (
         f" {controller_install_option}" if controller_install_option else ""
     )
+    commands = [
+        "mkdir -p /opt/praktika /opt/praktika/work",
+        # Plain `python3` resolves via /usr/local/bin/python3, pinned per distro
+        # in the setup component (AL2023 -> 3.13 from dnf, Ubuntu -> 3.14 native).
+        f"python3 -m pip install boto3 pyjwt cryptography requests{pip_args}",
+        f"python3 -m pip install{controller_pip_args} {controller_package}{pip_args}",
+    ]
+    if host_praktika_package:
+        # Host-install (no-venv) mode: bake the praktika *framework* into host
+        # python too, so the controller can run `python3 -m praktika` directly
+        # without a prebaked base venv (see venv_manager host-python path). Use
+        # the same install option as the controller so distro quirks (Ubuntu
+        # externally-managed env) are handled identically.
+        commands.append(
+            f"python3 -m pip install{controller_pip_args} {host_praktika_package}{pip_args}"
+        )
+    if host_packages:
+        # The project's own job dependencies (pytest, AI SDK, ...) that would
+        # otherwise live in the base venv. In host-install mode praktika runs
+        # from host python, so bake them into host python alongside it.
+        joined = " ".join(host_packages)
+        commands.append(f"python3 -m pip install {joined}{pip_args}")
     return {
         "name": name,
         "platform": "Linux",
         "description": "Install Praktika controller runtime dependencies into the image",
-        "commands": [
-            "mkdir -p /opt/praktika /opt/praktika/work",
-            # Plain `python3` resolves via /usr/local/bin/python3, pinned per distro
-            # in the setup component (AL2023 -> 3.13 from dnf, Ubuntu -> 3.14 native).
-            f"python3 -m pip install boto3 pyjwt cryptography requests{pip_args}",
-            f"python3 -m pip install{controller_pip_args} {controller_package}{pip_args}",
-        ],
+        "commands": commands,
     }
 
 
@@ -436,6 +510,7 @@ def _image_test_component(
     *,
     with_docker: bool,
     prebuilt_venvs: List[ImageBuilder.PrebuiltVenv],
+    host_praktika_package: str = "",
 ):
     commands = [
         "test -x /usr/local/bin/praktika-controller",
@@ -480,6 +555,10 @@ def _image_test_component(
                 "test -s /etc/docker/daemon.json",
             ]
         )
+    if host_praktika_package:
+        # Host-install (no-venv) mode: the controller runs praktika from host
+        # python, so assert the framework imports there.
+        commands.append('python3 -c "import praktika"')
     for venv in prebuilt_venvs:
         path = venv.path or f"/opt/praktika/base-venvs/{venv.name}"
         # Only assert the venv's interpreter exists. Its packages are
@@ -512,7 +591,7 @@ def create_image_test_component(
     }
 
 
-def create_awslinux_image_builder_config(
+def build_awslinux_image(
     *,
     name: str,
     version: str,
@@ -520,15 +599,29 @@ def create_awslinux_image_builder_config(
     components: Optional[List[Dict[str, Any]]] = None,
     prebuilt_venvs: Optional[List[ImageBuilder.PrebuiltVenv]] = None,
     controller_package: str = "praktika-controller",
+    parent_image_ssm: str = "",
+    host_praktika_package: str = "",
+    host_packages=None,
+    with_docker: bool = True,
 ) -> ImageBuilder.Config:
+    """Assemble an AL2023 runner image. The parent AMI is pinned to an AL2023 SSM
+    path (derived per-arch from ``instance_types`` unless ``parent_image_ssm`` is
+    given). Set ``host_praktika_package`` (+ ``host_packages``) for host-install
+    (no-venv) mode, or pass ``prebuilt_venvs`` for the base-venv mode."""
+    parent_image_ssm = parent_image_ssm or (
+        AMI_AL2023_ARM64 if _is_arm(instance_types) else AMI_AL2023_X86_64
+    )
     return ImageBuilder.Config(
         name=name,
         image_recipe_version=version,
+        parent_image_ssm=parent_image_ssm,
         inline_components=[
-            _setup_component("praktika-controller-setup", with_docker=True),
+            _setup_component("praktika-controller-setup", with_docker=with_docker),
             _controller_runtime_component(
                 "praktika-controller-runtime",
                 controller_package=controller_package,
+                host_praktika_package=host_praktika_package,
+                host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
             *(components or []),
@@ -538,7 +631,7 @@ def create_awslinux_image_builder_config(
     )
 
 
-def create_ubuntu_image_builder_config(
+def build_ubuntu_image(
     *,
     name: str,
     version: str,
@@ -546,37 +639,47 @@ def create_ubuntu_image_builder_config(
     components: Optional[List[Dict[str, Any]]] = None,
     prebuilt_venvs: Optional[List[ImageBuilder.PrebuiltVenv]] = None,
     controller_package: str = "praktika-controller",
+    parent_image_ssm: str = "",
+    host_praktika_package: str = "",
+    host_packages=None,
+    with_docker: bool = True,
+    packages: Optional[List[str]] = None,
 ) -> ImageBuilder.Config:
-    family = (instance_types[0] if instance_types else "").split(".")[0]
-    is_arm = family.endswith("g")
-    if is_arm:
-        from .configs import resolve_ubuntu_26_04_arm64_ami
-
-        parent_image_resolver = resolve_ubuntu_26_04_arm64_ami
-    else:
-        from .configs import resolve_ubuntu_26_04_x86_64_ami
-
-        parent_image_resolver = resolve_ubuntu_26_04_x86_64_ami
-
+    """Assemble an Ubuntu 26.04 runner image. The parent AMI is pinned to the
+    Ubuntu SSM path (derived per-arch from ``instance_types`` unless
+    ``parent_image_ssm`` is given). ``packages`` overrides the apt toolchain list
+    (defaults to :data:`UBUNTU_BASE_PACKAGES`). Set ``host_praktika_package``
+    (+ ``host_packages``) for host-install (no-venv) mode, or pass
+    ``prebuilt_venvs`` for the base-venv mode."""
+    parent_image_ssm = parent_image_ssm or (
+        AMI_UBUNTU_26_04_ARM64 if _is_arm(instance_types) else AMI_UBUNTU_26_04_X86_64
+    )
     return ImageBuilder.Config(
         name=name,
         image_recipe_version=version,
-        parent_image_resolver=parent_image_resolver,
+        parent_image_ssm=parent_image_ssm,
         image_tests_enabled=True,
         image_tests_timeout_minutes=60,
         inline_components=[
-            _ubuntu_setup_component("praktika-controller-ubuntu-setup", with_docker=True),
+            _ubuntu_setup_component(
+                "praktika-controller-ubuntu-setup",
+                with_docker=with_docker,
+                packages=packages,
+            ),
             _controller_runtime_component(
                 "praktika-controller-ubuntu-runtime",
                 controller_package=controller_package,
                 break_system_packages=True,
                 controller_install_option="--ignore-installed",
+                host_praktika_package=host_praktika_package,
+                host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
-                with_docker=True,
+                with_docker=with_docker,
                 prebuilt_venvs=list(prebuilt_venvs or []),
+                host_praktika_package=host_praktika_package,
             ),
             *(components or []),
         ],

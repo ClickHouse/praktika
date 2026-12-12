@@ -67,9 +67,10 @@ def ssm_parameter_arns() -> List[str]:
 
 
 def cloudwatch_log_group_arns() -> List[str]:
-    # Praktika instances log under "/{slug}/..." (see the CloudWatch agent
-    # config in native/image_builder.py). The ":*" variant covers the
-    # log-stream sub-resources of those groups.
+    # Praktika instances log under "/{slug}/..." (see the CloudWatch agent config
+    # in the project's ci/infrastructure/image_builder.py, scaffolded from
+    # praktika/_templates/project_image_builder.py.tmpl). The ":*" variant covers
+    # the log-stream sub-resources of those groups.
     slug = project_slug()
     return [
         f"arn:aws:logs:*:*:log-group:/{slug}/*",

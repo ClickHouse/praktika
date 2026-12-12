@@ -278,7 +278,7 @@ def _resolve_runtime(clone_dir: str, log, ci_config=None):
 
 
 def _praktika_env(
-    venv_dir: str,
+    venv_dir: str | None,
     queue_name: str,
     attempt: str = "",
     bootstrap_check_id=None,
@@ -744,7 +744,10 @@ def handle_workflow(
         attempt = f"{receive_count}/{INFRA_FAILURE_MAX_RECEIVES}"
         target = f"PR#{pr_number}" if pr_number else f"branch={branch}"
         log.info(
-            "Running orchestrator for %s in %s (attempt %s)", target, venv_dir, attempt
+            "Running orchestrator for %s in %s (attempt %s)",
+            target,
+            venv_dir if venv_dir is not None else "host python",
+            attempt,
         )
         result = subprocess.run(
             praktika_command(venv_dir, "orchestrate", "workflow", event_file, "--ci"),
@@ -780,7 +783,7 @@ def handle_workflow(
             "branch": branch,
             "sha": actual_sha,
             "base_venv": base_venv,
-            "venv": str(venv_dir),
+            "venv": str(venv_dir) if venv_dir is not None else "host",
             "rc": result.returncode,
             "stderr": result.stderr.strip()[:500] if result.stderr else "",
         }
@@ -916,7 +919,12 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
         with open(task_file, "w", encoding="utf-8") as f:
             json.dump(task, f, indent=2)
 
-        log.info("Running job %r for PR#%s in %s", job_name, pr_number, venv_dir)
+        log.info(
+            "Running job %r for PR#%s in %s",
+            job_name,
+            pr_number,
+            venv_dir if venv_dir is not None else "host python",
+        )
 
         if cm_heartbeat is not None:
             cm_heartbeat.update(phase="running_job")
@@ -957,7 +965,7 @@ def handle_task(task, log, queue_name: str, receive_count: int = 1):
             "sha": actual_sha,
             "job": job_name,
             "base_venv": base_venv,
-            "venv": str(venv_dir),
+            "venv": str(venv_dir) if venv_dir is not None else "host",
             "rc": rc,
             "stderr": stderr_output.strip()[:500] if stderr_output else "",
         }

@@ -1,5 +1,6 @@
 from praktika.infrastructure.cloud import CloudInfrastructure
 from praktika.infrastructure import Components, ImageBuilder, Storage, VPC
+from ci.infrastructure import image_builder
 from ci.settings.settings import (
     SECRET_CI_DB_CONNECTION,
     SECRET_DOCKER_REGISTRY,
@@ -70,7 +71,7 @@ def _runtime_prebuilt_venvs():
 
 def _custom_image_tests():
     return [
-        Components.create_image_test_component(
+        image_builder.create_image_test_component(
             name="praktika-project-image-test",
             commands=[
                 "test -d /opt/praktika/work",
@@ -93,24 +94,30 @@ def _image_builders():
     #
     # Bump on any change to the baked venv contents (_runtime_prebuilt_venvs) or
     # the baked controller component (_praktika_controller_component).
-    recipe_version = "1.0.31"
+    recipe_version = "1.1.0"
 
+    # The full image recipe (OS packages, the controller runtime + systemd
+    # service, the image tests) lives in ci/infrastructure/image_builder.py --
+    # project-owned, not hidden inside praktika -- so "what we really install" is
+    # visible and editable here. praktika's own CI keeps the base venv
+    # (_runtime_prebuilt_venvs) for multi-version / head-channel runtime_source
+    # testing, so these pass prebuilt_venvs rather than host_praktika_package.
     return [
-        Components.create_awslinux_image_builder_config(
+        image_builder.build_awslinux_image(
             name="ci-arm64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
             prebuilt_venvs=_runtime_prebuilt_venvs(),
             instance_types=["t4g.xlarge"],
         ),
-        Components.create_awslinux_image_builder_config(
+        image_builder.build_awslinux_image(
             name="ci-x86_64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
             prebuilt_venvs=_runtime_prebuilt_venvs(),
             instance_types=["t3.xlarge"],
         ),
-        Components.create_ubuntu_image_builder_config(
+        image_builder.build_ubuntu_image(
             name="ci-ubuntu-x86_64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
