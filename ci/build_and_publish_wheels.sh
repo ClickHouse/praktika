@@ -32,6 +32,19 @@ done
 
 cd "${ROOT_DIR}"
 
+# A manual run must never drop a bare-release versioned wheel (e.g.
+# packages/praktika-0.1.34-...whl) into S3: those versioned keys are owned by the
+# release workflow (ci/workflows/praktika_release.py). Only a head/dev build —
+# stamped "<release>.devN+g<sha>" by ci/scripts/publish_wheel.sh — is pinnable and
+# safe to publish under a versioned key here. The head/ floating alias is always
+# fine, so it is mirrored unconditionally below.
+is_head_version() {
+  case "$1" in
+    *.dev*|*+*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 if [[ ! -x "${BUILD_VENV}/bin/python" ]]; then
   "${BUILD_PYTHON}" -m venv "${BUILD_VENV}"
 fi
@@ -45,9 +58,14 @@ if [[ "${PUBLISH_PRAKTIKA}" == "1" ]]; then
   PRAKTIKA_WHEEL="praktika-${PRAKTIKA_VERSION}-py3-none-any.whl"
 
   "${BUILD_VENV}/bin/python" -m build --wheel --no-isolation --outdir dist/
-  aws --profile "${AWS_PROFILE}" s3 cp \
-    "dist/${PRAKTIKA_WHEEL}" \
-    "${S3_PACKAGES_URI}/${PRAKTIKA_WHEEL}"
+  if is_head_version "${PRAKTIKA_VERSION}"; then
+    aws --profile "${AWS_PROFILE}" s3 cp \
+      "dist/${PRAKTIKA_WHEEL}" \
+      "${S3_PACKAGES_URI}/${PRAKTIKA_WHEEL}"
+  else
+    echo "WARNING: praktika ${PRAKTIKA_VERSION} is a bare release (no .devN+g<sha>);" >&2
+    echo "  skipping the versioned upload (release-workflow territory) — refreshing head alias only." >&2
+  fi
 
   # Also mirror to the fixed, version-less head alias that main-followers (the
   # controller runtime, the S3/debug proxy) install from, so a manual publish
@@ -70,9 +88,14 @@ CONTROLLER_VERSION="$(
 CONTROLLER_WHEEL="praktika_controller-${CONTROLLER_VERSION}-py3-none-any.whl"
 
 "${BUILD_VENV}/bin/python" -m build --wheel --no-isolation --outdir bootstrap/dist bootstrap
-aws --profile "${AWS_PROFILE}" s3 cp \
-  "bootstrap/dist/${CONTROLLER_WHEEL}" \
-  "${S3_PACKAGES_URI}/${CONTROLLER_WHEEL}"
+if is_head_version "${CONTROLLER_VERSION}"; then
+  aws --profile "${AWS_PROFILE}" s3 cp \
+    "bootstrap/dist/${CONTROLLER_WHEEL}" \
+    "${S3_PACKAGES_URI}/${CONTROLLER_WHEEL}"
+else
+  echo "WARNING: praktika_controller ${CONTROLLER_VERSION} is a bare release (no .devN+g<sha>);" >&2
+  echo "  skipping the versioned upload (release-workflow territory) — refreshing head alias only." >&2
+fi
 
 # Also mirror to the fixed, version-less head alias that main-followers install
 # from (see the praktika wheel above). The 0.0.0 in the key is a placeholder;
