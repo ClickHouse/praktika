@@ -160,7 +160,7 @@ workflow = Workflow.Config(
                 "--timeout 180 "
                 "--prompt ./ci/prompts/code_review.md --prompt-from-base "
                 "--fail-for-draft-pr --fail-on blocking "
-                "--enable-approve --request-changes-on blocking"
+                "--approve-up-to P3 --request-changes-on blocking"
             ),
             allow_failure=True,
             enable_gh_auth=True,
