@@ -67,7 +67,7 @@
             <a id="nextFileLink" class="nav" href="z_41b380eec6705912_result_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-11 21:54 +0000
+            created at 2026-12-12 00:10 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -95,7 +95,7 @@
     <p class="run"><span class="n"><a id="t11" href="#t11">11</a></span><span class="t"><span class="key">from</span> <span class="nam">typing</span> <span class="key">import</span> <span class="nam">Dict</span><span class="op">,</span> <span class="nam">List</span><span class="op">,</span> <span class="nam">Optional</span><span class="op">,</span> <span class="nam">Set</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t12" href="#t12">12</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t13" href="#t13">13</a></span><span class="t"><span class="key">from</span> <span class="op">.</span><span class="nam">interactive</span> <span class="key">import</span> <span class="nam">UserPrompt</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t14" href="#t14">14</a></span><span class="t"><span class="key">from</span> <span class="op">.</span><span class="nam">version</span> <span class="key">import</span> <span class="nam">current_praktika_version</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t14" href="#t14">14</a></span><span class="t"><span class="key">from</span> <span class="op">.</span><span class="nam">version</span> <span class="key">import</span> <span class="nam">current_praktika_version</span><span class="op">,</span> <span class="nam">release_version</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t15" href="#t15">15</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t16" href="#t16">16</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t17" href="#t17">17</a></span><span class="t"><span class="nam">PRAKTIKA_MARKERS</span> <span class="op">=</span> <span class="op">{</span>&nbsp;</span><span class="r"></span></p>
@@ -749,16 +749,16 @@
     <p class="run run2"><span class="n"><a id="t665" href="#t665">665</a></span><span class="t"><span class="fst">        _PROJECT_S3_PREFIXES_READONLY = [f&quot;{{</span><span class="fst">Settings.S3_ARTIFACT_BUCKET}}</span><span class="fst">/runs/*&quot;]</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t666" href="#t666">666</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t667" href="#t667">667</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t668" href="#t668">668</a></span><span class="t"><span class="fst">        # until published in pip</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t669" href="#t669">669</a></span><span class="t"><span class="fst">        _PRAKTIKA_PACKAGE_BASE_URL = (</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t670" href="#t670">670</a></span><span class="t"><span class="fst">            &quot;https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t671" href="#t671">671</a></span><span class="t"><span class="fst">        )</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t672" href="#t672">672</a></span><span class="t"><span class="fst">        # praktika and praktika-controller are versioned in lockstep (single</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t673" href="#t673">673</a></span><span class="t"><span class="fst">        # source of truth), so one pinned version drives both wheels.</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t674" href="#t674">674</a></span><span class="t"><span class="fst">        _PRAKTIKA_VERSION = &quot;</span><span class="op">{</span><span class="nam">current_praktika_version</span><span class="op">(</span><span class="op">)</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t675" href="#t675">675</a></span><span class="t"><span class="fst">        _PRAKTIKA_WHL = f&quot;{{</span><span class="fst">_PRAKTIKA_PACKAGE_BASE_URL}}</span><span class="fst">/praktika-{{</span><span class="fst">_PRAKTIKA_VERSION}}</span><span class="fst">-py3-none-any.whl&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t676" href="#t676">676</a></span><span class="t"><span class="fst">        _PRAKTIKA_CONTROLLER_WHL = (</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t677" href="#t677">677</a></span><span class="t"><span class="fst">            f&quot;{{</span><span class="fst">_PRAKTIKA_PACKAGE_BASE_URL}}</span><span class="fst">/praktika_controller-{{</span><span class="fst">_PRAKTIKA_VERSION}}</span><span class="fst">-py3-none-any.whl&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t668" href="#t668">668</a></span><span class="t"><span class="fst">        # praktika installs from PyPI; praktika-controller (not published to</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t669" href="#t669">669</a></span><span class="t"><span class="fst">        # PyPI) installs from its versioned S3 wheel. Both are versioned in</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t670" href="#t670">670</a></span><span class="t"><span class="fst">        # lockstep, so one pinned version drives both. When this was generated</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t671" href="#t671">671</a></span><span class="t"><span class="fst">        # from a head/dev praktika (X.Y.Z.devN+gsha) the pin is the release it</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t672" href="#t672">672</a></span><span class="t"><span class="fst">        # targets (X.Y.Z), which must be published before the pin resolves.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t673" href="#t673">673</a></span><span class="t"><span class="fst">        _PRAKTIKA_VERSION = &quot;</span><span class="op">{</span><span class="nam">release_version</span><span class="op">(</span><span class="nam">current_praktika_version</span><span class="op">(</span><span class="op">)</span><span class="op">)</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t674" href="#t674">674</a></span><span class="t"><span class="fst">        _PRAKTIKA_PACKAGE = f&quot;praktika[infrastructure]=={{</span><span class="fst">_PRAKTIKA_VERSION}}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t675" href="#t675">675</a></span><span class="t"><span class="fst">        _PRAKTIKA_CONTROLLER_WHL = (</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t676" href="#t676">676</a></span><span class="t"><span class="fst">            &quot;https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages/&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t677" href="#t677">677</a></span><span class="t"><span class="fst">            f&quot;praktika_controller-{{</span><span class="fst">_PRAKTIKA_VERSION}}</span><span class="fst">-py3-none-any.whl&quot;</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t678" href="#t678">678</a></span><span class="t"><span class="fst">        )</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t679" href="#t679">679</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t680" href="#t680">680</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
@@ -773,7 +773,7 @@
     <p class="run run2"><span class="n"><a id="t689" href="#t689">689</a></span><span class="t"><span class="fst">                    packages=[</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t690" href="#t690">690</a></span><span class="t"><span class="fst">                        &quot;pytest&gt;=7.0.0&quot;,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t691" href="#t691">691</a></span><span class="t"><span class="fst">                        &quot;pytest-reportlog&gt;=0.4.0&quot;,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t692" href="#t692">692</a></span><span class="t"><span class="op">{</span><span class="nam">optional_ai_package</span><span class="op">}</span><span class="fst">                        f&quot;praktika[infrastructure] @ {{</span><span class="fst">_PRAKTIKA_WHL}}</span><span class="fst">&quot;,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t692" href="#t692">692</a></span><span class="t"><span class="op">{</span><span class="nam">optional_ai_package</span><span class="op">}</span><span class="fst">                        _PRAKTIKA_PACKAGE,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t693" href="#t693">693</a></span><span class="t"><span class="fst">                    ],</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t694" href="#t694">694</a></span><span class="t"><span class="fst">                    description=&quot;CI runtime venv&quot;,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t695" href="#t695">695</a></span><span class="t"><span class="fst">                ),</span>&nbsp;</span><span class="r"></span></p>
@@ -826,7 +826,7 @@
     <p class="run run2"><span class="n"><a id="t742" href="#t742">742</a></span><span class="t"><span class="fst">        PROJECTS = [</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t743" href="#t743">743</a></span><span class="t"><span class="fst">            CloudInfrastructure.Config(</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t744" href="#t744">744</a></span><span class="t"><span class="fst">                name=Settings.PROJECT_NAME,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t745" href="#t745">745</a></span><span class="t"><span class="fst">                min_praktika_version=&quot;</span><span class="op">{</span><span class="nam">current_praktika_version</span><span class="op">(</span><span class="op">)</span><span class="op">}</span><span class="fst">&quot;,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t745" href="#t745">745</a></span><span class="t"><span class="fst">                min_praktika_version=&quot;</span><span class="op">{</span><span class="nam">release_version</span><span class="op">(</span><span class="nam">current_praktika_version</span><span class="op">(</span><span class="op">)</span><span class="op">)</span><span class="op">}</span><span class="fst">&quot;,</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t746" href="#t746">746</a></span><span class="t"><span class="fst">                vpcs=[</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t747" href="#t747">747</a></span><span class="t"><span class="fst">                    VPC.Config(</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t748" href="#t748">748</a></span><span class="t"><span class="fst">                        subnets=[</span>&nbsp;</span><span class="r"></span></p>
@@ -1067,7 +1067,7 @@
             <a class="nav" href="z_41b380eec6705912_result_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-11 21:54 +0000
+            created at 2026-12-12 00:10 +0000
         </p>
     </div>
 </footer>
