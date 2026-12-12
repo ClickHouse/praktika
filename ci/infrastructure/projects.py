@@ -11,20 +11,6 @@ from ci.settings.settings import (
 _PRAKTIKA_PACKAGE_BASE_URL = (
     "https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages"
 )
-# The praktika and praktika-controller wheels are versioned in lockstep (single
-# source of truth: `version` in the root pyproject.toml), so one frozen base
-# version pins BOTH baked AMI wheels. The baked AMI venv pins this exact version
-# so image builds are reproducible and a bump forces a fresh AMI (see
-# _image_builders). This is deliberately frozen (it lags head) and only moves on
-# an AMI rebake — don't auto-track the head pyproject version.
-_PRAKTIKA_BASE_VERSION = "0.1.35"
-_PRAKTIKA_BASE_WHL = (
-    f"{_PRAKTIKA_PACKAGE_BASE_URL}/praktika-{_PRAKTIKA_BASE_VERSION}-py3-none-any.whl"
-)
-_PRAKTIKA_CONTROLLER_BASE_WHL = (
-    f"{_PRAKTIKA_PACKAGE_BASE_URL}/"
-    f"praktika_controller-{_PRAKTIKA_BASE_VERSION}-py3-none-any.whl"
-)
 # Consumers that track main install from the fixed, version-less "head" alias
 # that every merge publishes (ci/scripts/publish_*_wheel.sh). This is the EDGE
 # channel; the release workflow publishes versioned keys + a packages/<compat>/
@@ -40,13 +26,16 @@ _PRAKTIKA_CONTROLLER_WHL = (
 _PRAKTIKA_HEAD_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/head/praktika-0.0.0-py3-none-any.whl"
 )
-# Host-install (no-venv): bake Praktika (+infrastructure extra, pinned to the
-# frozen base wheel) straight into host python, so the `-base` pool runs it as-is
-# and every other pool imports Praktika from the run's checkout via PYTHONPATH on
-# this host python (ext["runtime_source"]="."; see venv_manager). The
-# `infrastructure` extra pulls Praktika's runtime deps (boto3/PyJWT/cryptography/
-# requests); the rest are the job deps that used to live in the base venv.
-_HOST_PRAKTIKA_PACKAGE = f"praktika[infrastructure] @ {_PRAKTIKA_BASE_WHL}"
+# Host-install (no-venv): bake Praktika (+infrastructure extra) straight into host
+# python from the head alias, so the `-base` pool runs it as-is and every other
+# pool imports Praktika from the run's checkout via PYTHONPATH on this host python
+# (ext["runtime_source"]="."; see venv_manager). Tracks head like the controller
+# runtime (user_data force-reinstalls the head controller at boot), so the baked
+# Praktika and the boot-time controller stay in lockstep without waiting on a
+# versioned release. The `infrastructure` extra pulls Praktika's runtime deps
+# (boto3/PyJWT/cryptography/requests); the rest are the job deps that used to live
+# in the base venv.
+_HOST_PRAKTIKA_PACKAGE = f"praktika[infrastructure] @ {_PRAKTIKA_HEAD_WHL}"
 
 
 def _host_packages():
@@ -87,7 +76,7 @@ def _image_builders():
     # Bump on any change to the baked host packages (_host_packages /
     # _HOST_PRAKTIKA_PACKAGE) or the baked controller component
     # (_praktika_controller_component).
-    recipe_version = "1.1.1"
+    recipe_version = "1.1.2"
 
     # The full image recipe (OS packages, the controller runtime + systemd
     # service, the image tests) lives in ci/infrastructure/image_builder.py --
@@ -99,7 +88,7 @@ def _image_builders():
         image_builder.build_awslinux_image(
             name="ci-arm64-image",
             version=recipe_version,
-            controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
+            controller_package=_PRAKTIKA_CONTROLLER_WHL,
             host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
             host_packages=_host_packages(),
             instance_types=["c8g.xlarge"],
@@ -107,7 +96,7 @@ def _image_builders():
         image_builder.build_awslinux_image(
             name="ci-x86_64-image",
             version=recipe_version,
-            controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
+            controller_package=_PRAKTIKA_CONTROLLER_WHL,
             host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
             host_packages=_host_packages(),
             instance_types=["c7a.xlarge"],
@@ -115,7 +104,7 @@ def _image_builders():
         image_builder.build_ubuntu_image(
             name="ci-ubuntu-x86_64-image",
             version=recipe_version,
-            controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
+            controller_package=_PRAKTIKA_CONTROLLER_WHL,
             host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
             host_packages=_host_packages(),
             components=_custom_image_tests(),
