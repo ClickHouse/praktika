@@ -165,15 +165,17 @@ def resolve_praktika_runtime(
     from the checkout (``-P`` drops cwd from ``sys.path`` but still honors
     ``PYTHONPATH``).
 
-    - **Local checkout source** (a filesystem path, e.g. a pool's ``./ci`` tag) with
-      a base venv: PYTHONPATH mode. Praktika is pure Python and its runtime deps are
-      baked into the base venv, so there is nothing to compile — run it directly from
-      the checkout via ``PYTHONPATH=<source>`` instead of pip-installing it into the
-      venv on every task. This removes the per-task wheel build + install and writes
-      NOTHING into the checkout (no ``build/``, no ``*.egg-info`` — so no dirty-repo
-      noise), while giving a STRONGER freshness guarantee than ``--force-reinstall``:
-      the exact checked-out tree is imported, by construction. No base-venv mutation,
-      so no file lock is needed. Returns ``(base_venv_dir, <source>)``.
+    - **Local checkout source** (a filesystem path, e.g. a pool's ``./ci`` tag):
+      PYTHONPATH mode. Praktika is pure Python and its runtime deps are baked into
+      the base venv (or host python in host-install mode), so there is nothing to
+      compile — run it directly from the checkout via ``PYTHONPATH=<source>`` instead
+      of pip-installing it into the venv on every task. This removes the per-task
+      wheel build + install and writes NOTHING into the checkout (no ``build/``, no
+      ``*.egg-info`` — so no dirty-repo noise), while giving a STRONGER freshness
+      guarantee than ``--force-reinstall``: the exact checked-out tree is imported,
+      by construction. No venv mutation, so no file lock is needed. Returns
+      ``(base_venv_dir, <source>)`` with a base venv, or ``(None, <source>)`` in
+      host-install mode (the caller runs ``HOST_PYTHON`` with that ``PYTHONPATH``).
 
     - **URL / version-pin source, or no source** (or no base venv): delegate to
       ``ensure_praktika_runtime`` (install the pinned wheel into / reuse the base
@@ -182,11 +184,23 @@ def resolve_praktika_runtime(
       not path-imported.
     """
     normalized = _normalize_source(source) if source else ""
-    if normalized and base_venv and not is_passthrough(normalized):
-        base_dir = _resolve_base_venv(base_venv, base_venv_root)
+    if normalized and not is_passthrough(normalized):
+        # Local checkout source: run Praktika straight from the tree via PYTHONPATH
+        # (no per-task install). On the base venv's python when there is one, else
+        # on host python (host-install mode) -- both carry Praktika's baked runtime
+        # deps, and the checkout overrides the baked Praktika via PYTHONPATH.
+        if base_venv:
+            base_dir = _resolve_base_venv(base_venv, base_venv_root)
+            if log is not None:
+                log.info("Running Praktika from checkout %s via PYTHONPATH", normalized)
+            return base_dir, normalized
         if log is not None:
-            log.info("Running Praktika from checkout %s via PYTHONPATH", normalized)
-        return base_dir, normalized
+            log.info(
+                "Running Praktika from checkout %s via PYTHONPATH on host python %s",
+                normalized,
+                HOST_PYTHON,
+            )
+        return None, normalized
 
     if not normalized and not base_venv:
         # Host-install (no-venv) mode: Praktika is baked into host python at image

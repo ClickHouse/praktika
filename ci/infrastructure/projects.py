@@ -1,5 +1,5 @@
 from praktika.infrastructure.cloud import CloudInfrastructure
-from praktika.infrastructure import Components, ImageBuilder, Storage, VPC
+from praktika.infrastructure import Components, Storage, VPC
 from ci.infrastructure import image_builder
 from ci.settings.settings import (
     SECRET_CI_DB_CONNECTION,
@@ -40,32 +40,24 @@ _PRAKTIKA_CONTROLLER_WHL = (
 _PRAKTIKA_HEAD_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/head/praktika-0.0.0-py3-none-any.whl"
 )
-_RUNTIME_BASE_VENV = "praktika-runtime"
+# Host-install (no-venv): bake Praktika (+infrastructure extra, pinned to the
+# frozen base wheel) straight into host python, so the `-base` pool runs it as-is
+# and every other pool imports Praktika from the run's checkout via PYTHONPATH on
+# this host python (ext["runtime_source"]="."; see venv_manager). The
+# `infrastructure` extra pulls Praktika's runtime deps (boto3/PyJWT/cryptography/
+# requests); the rest are the job deps that used to live in the base venv.
+_HOST_PRAKTIKA_PACKAGE = f"praktika[infrastructure] @ {_PRAKTIKA_BASE_WHL}"
 
 
-def _runtime_prebuilt_venvs():
-    # The `infrastructure` extra pulls Praktika's runtime deps
-    # (boto3/PyJWT/cryptography/requests) automatically; pytest and the Bedrock
-    # AI SDK are optional extras the runner/orchestrator need, so list them
-    # explicitly. The orchestrator's AI advisor (AI_PROVIDER="bedrock-anthropic") imports
-    # `anthropic[bedrock]` lazily at decide() time; baking it into this shared
-    # venv keeps it present on every AMI — including the base pool, which has no
-    # boot-time user_data to pip-install into (harmless on job runners).
+def _host_packages():
+    # pytest + reportlog for the runner, ruff for style jobs, and the Bedrock AI
+    # SDK (imported lazily by the orchestrator's AI advisor,
+    # AI_PROVIDER="bedrock-anthropic", at decide() time).
     return [
-        ImageBuilder.PrebuiltVenv(
-            name=_RUNTIME_BASE_VENV,
-            packages=[
-                "pytest>=7.0.0",
-                "pytest-reportlog>=0.4.0",
-                "anthropic[bedrock]",
-                "ruff==0.15.21",
-                f"praktika[infrastructure] @ {_PRAKTIKA_BASE_WHL}",
-            ],
-            description=(
-                "Shared Python base venv: Praktika (+infrastructure extra), "
-                "pytest, ruff, and the Bedrock AI SDK"
-            ),
-        ),
+        "pytest>=7.0.0",
+        "pytest-reportlog>=0.4.0",
+        "anthropic[bedrock]",
+        "ruff==0.15.21",
     ]
 
 
@@ -92,38 +84,42 @@ def _image_builders():
     # shipping a stale build component against fresh test assertions (which is
     # exactly what broke the ubuntu build when awslinux/ubuntu versions skewed).
     #
-    # Bump on any change to the baked venv contents (_runtime_prebuilt_venvs) or
-    # the baked controller component (_praktika_controller_component).
+    # Bump on any change to the baked host packages (_host_packages /
+    # _HOST_PRAKTIKA_PACKAGE) or the baked controller component
+    # (_praktika_controller_component).
     recipe_version = "1.1.0"
 
     # The full image recipe (OS packages, the controller runtime + systemd
     # service, the image tests) lives in ci/infrastructure/image_builder.py --
     # project-owned, not hidden inside praktika -- so "what we really install" is
-    # visible and editable here. praktika's own CI keeps the base venv
-    # (_runtime_prebuilt_venvs) for multi-version / head-channel runtime_source
-    # testing, so these pass prebuilt_venvs rather than host_praktika_package.
+    # visible and editable here. Host-install (no base venv): Praktika + the job
+    # deps are baked into host python; pools that set runtime_source="." import
+    # Praktika from the checkout via PYTHONPATH on that host python.
     return [
         image_builder.build_awslinux_image(
             name="ci-arm64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
-            prebuilt_venvs=_runtime_prebuilt_venvs(),
-            instance_types=["t4g.xlarge"],
+            host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
+            host_packages=_host_packages(),
+            instance_types=["c8g.xlarge"],
         ),
         image_builder.build_awslinux_image(
             name="ci-x86_64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
-            prebuilt_venvs=_runtime_prebuilt_venvs(),
-            instance_types=["t3.xlarge"],
+            host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
+            host_packages=_host_packages(),
+            instance_types=["c7a.xlarge"],
         ),
         image_builder.build_ubuntu_image(
             name="ci-ubuntu-x86_64-image",
             version=recipe_version,
             controller_package=_PRAKTIKA_CONTROLLER_BASE_WHL,
-            prebuilt_venvs=_runtime_prebuilt_venvs(),
+            host_praktika_package=_HOST_PRAKTIKA_PACKAGE,
+            host_packages=_host_packages(),
             components=_custom_image_tests(),
-            instance_types=["t3.xlarge"],
+            instance_types=["c7a.xlarge"],
         ),
     ]
 
