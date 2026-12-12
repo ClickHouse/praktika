@@ -62,6 +62,13 @@ def version_key(value: str) -> Tuple[int, ...]:
     return tuple(int(part) for part in match.group("release").split("."))
 
 
+def release_version(value: str) -> str:
+    """The PEP 440 release segment of `value`, with any dev/pre/local suffix
+    stripped: e.g. '0.1.34.dev0+gabc123' -> '0.1.34', '0.1.33' -> '0.1.33'. Used
+    to pin an installable release when the running praktika is a head/dev build."""
+    return ".".join(str(p) for p in version_key(value))
+
+
 def bump_version(value: str, part: str = "patch") -> str:
     """`value` with the given release part incremented and lower parts zeroed.
 

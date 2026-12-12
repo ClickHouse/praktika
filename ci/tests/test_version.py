@@ -7,6 +7,7 @@ from praktika.version import (
     bump_version,
     compat_version,
     current_praktika_version,
+    release_version,
     version_key,
 )
 
@@ -55,6 +56,11 @@ def test_bump_version_drops_dev_suffix():
 def test_bump_version_rejects_unknown_part():
     with pytest.raises(ValueError, match="unknown bump part"):
         bump_version("0.1.33", "build")
+
+
+def test_release_version_strips_dev_suffix():
+    assert release_version("0.1.34.dev0+gabc123") == "0.1.34"
+    assert release_version("0.1.33") == "0.1.33"
 
 
 def test_compat_version_uses_major_minor_branch():
