@@ -236,9 +236,13 @@ def _controller_runtime_component(
     if host_packages:
         # The project's own job dependencies (pytest, AI SDK, ...) that would
         # otherwise live in the base venv. In host-install mode praktika runs
-        # from host python, so bake them into host python alongside it.
+        # from host python, so bake them into host python alongside it. Use the
+        # same install option as the controller/praktika installs: on Ubuntu
+        # (--ignore-installed) this avoids pip trying to UNINSTALL a dependency
+        # that is Debian-managed (e.g. anthropic's typing-extensions), which has
+        # no RECORD file and aborts the build.
         joined = " ".join(shlex.quote(pkg) for pkg in host_packages)
-        commands.append(f"python3 -m pip install {joined}{pip_args}")
+        commands.append(f"python3 -m pip install{controller_pip_args} {joined}{pip_args}")
     return {
         "name": name,
         "platform": "Linux",
