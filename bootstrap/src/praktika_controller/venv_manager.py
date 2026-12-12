@@ -210,6 +210,11 @@ def resolve_praktika_runtime(
             log.info("Running Praktika from host python %s", HOST_PYTHON)
         return None, None
 
+    # Passthrough source (wheel URL / version pin) with no base venv builds an
+    # isolated venv from that spec alone. Praktika declares no core deps, so such a
+    # venv lacks requests/boto3/pytest. Known limitation: per-run version pinning
+    # (ci_config.praktika_version as a wheel/spec) is unsupported in host-install
+    # mode -- set a base venv (PRAKTIKA_BASE_VENV) if you need it.
     venv_dir = ensure_praktika_runtime(
         source,
         base_venv=base_venv,

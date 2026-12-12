@@ -91,8 +91,8 @@ workflow = Workflow.Config(
                 ],
             ),
         ),
-        # Ruff style check (ruff is baked into host python on the runner image,
-        # see ci/infrastructure/projects.py::_host_packages). Wrapped so the
+        # Ruff style check (ruff is baked into the runner image base venv, see
+        # ci/infrastructure/projects.py::_runtime_prebuilt_venvs). Wrapped so the
         # job emits a Result with ruff's findings in a `ruff` sub-result's info.
         Job.Config(
             name="Style Check",

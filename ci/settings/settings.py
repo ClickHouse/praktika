@@ -59,11 +59,10 @@ HEARTBEAT_STALL_S = 300
 # re-heartbeats first; the gap budgets redelivery plus a cold ASG launch.
 HEARTBEAT_TIMEOUT_S = 900
 
-# Host-install (no-venv): Praktika + the job deps are baked into host python by
-# the image builder (see ci/infrastructure/image_builder.py). Empty => the
-# controller runs Praktika from host python (or from the run's checkout via
-# PYTHONPATH on host python when a pool sets runtime_source=".").
-PRAKTIKA_BASE_VENV = ""
+# Shared base venv baked into the runner AMI (see ci/infrastructure/image_builder
+# .py + projects.py::_runtime_prebuilt_venvs). The controller runs Praktika from
+# it (or from the run's checkout via PYTHONPATH on it when runtime_source=".").
+PRAKTIKA_BASE_VENV = "praktika-runtime"
 GH_AUTH_LAMBDA_NAME = "praktika-gh-token"
 GH_AUTH_LAMBDA_REGION = AWS_REGION
 
