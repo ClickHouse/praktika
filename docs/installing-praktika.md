@@ -118,8 +118,8 @@ For a given instance the controller resolves the runtime as:
 |---|---|
 | Baked base venv definition | `ci/infrastructure/projects.py` (`_runtime_prebuilt_venvs`) |
 | Base venv name setting | `ci/settings/settings.py` (`PRAKTIKA_BASE_VENV`) |
-| Image / venv baking | `praktika/infrastructure/image_builder.py` |
-| Controller (system Python) install | `praktika/infrastructure/native/image_builder.py` |
+| Image recipe (engine) | `praktika/infrastructure/image_builder.py` (`ImageBuilder.Config`) |
+| Image content (OS packages, controller install, venv baking) | `ci/infrastructure/image_builder.py` (project-owned; scaffolded from `praktika/_templates/project_image_builder.py.tmpl`) |
 | Runtime source config | `RunnerPool.ext` / `OrchestratorPool.ext` (`runner_pool.py`, `orchestrator_pool.py`) |
 | Tag → runtime resolution | `bootstrap/src/praktika_controller/controller.py` (`_resolve_runtime_source`, `_resolve_runtime`) |
 | Install / overlay machinery | `bootstrap/src/praktika_controller/venv_manager.py` |

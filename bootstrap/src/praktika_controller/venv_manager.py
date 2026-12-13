@@ -18,6 +18,11 @@ DEFAULT_BASE_VENV_ROOT = os.environ.get(
     "PRAKTIKA_BASE_VENV_ROOT",
     "/opt/praktika/base-venvs",
 )
+# Host-install (no-venv) mode: when a project bakes Praktika straight into host
+# python (no prebaked base venv, no runtime source) the controller runs it with
+# this interpreter. It is the per-distro symlink the image setup component keeps
+# pointed at the system python (AL2023 -> 3.13, Ubuntu -> 3.14).
+HOST_PYTHON = os.environ.get("PRAKTIKA_HOST_PYTHON", "/usr/local/bin/python3")
 
 
 def ensure_praktika_venv(
@@ -148,23 +153,29 @@ def resolve_praktika_runtime(
     base_venv_root: str | os.PathLike[str] | None = None,
     python_executable: str | os.PathLike[str] | None = None,
     log=None,
-) -> tuple[Path, str | None]:
+) -> tuple[Path | None, str | None]:
     """Resolve how to run Praktika for one task: returns ``(venv_dir, pythonpath)``.
+
+    ``venv_dir`` is None in host-install (no-venv) mode (no base venv, no source):
+    the caller runs Praktika with :data:`HOST_PYTHON` via :func:`praktika_command`.
+
 
     ``pythonpath`` is non-None only for the local-checkout case below; the caller
     puts it on ``PYTHONPATH`` so ``python -P -m praktika`` imports Praktika straight
     from the checkout (``-P`` drops cwd from ``sys.path`` but still honors
     ``PYTHONPATH``).
 
-    - **Local checkout source** (a filesystem path, e.g. a pool's ``./ci`` tag) with
-      a base venv: PYTHONPATH mode. Praktika is pure Python and its runtime deps are
-      baked into the base venv, so there is nothing to compile — run it directly from
-      the checkout via ``PYTHONPATH=<source>`` instead of pip-installing it into the
-      venv on every task. This removes the per-task wheel build + install and writes
-      NOTHING into the checkout (no ``build/``, no ``*.egg-info`` — so no dirty-repo
-      noise), while giving a STRONGER freshness guarantee than ``--force-reinstall``:
-      the exact checked-out tree is imported, by construction. No base-venv mutation,
-      so no file lock is needed. Returns ``(base_venv_dir, <source>)``.
+    - **Local checkout source** (a filesystem path, e.g. a pool's ``./ci`` tag):
+      PYTHONPATH mode. Praktika is pure Python and its runtime deps are baked into
+      the base venv (or host python in host-install mode), so there is nothing to
+      compile — run it directly from the checkout via ``PYTHONPATH=<source>`` instead
+      of pip-installing it into the venv on every task. This removes the per-task
+      wheel build + install and writes NOTHING into the checkout (no ``build/``, no
+      ``*.egg-info`` — so no dirty-repo noise), while giving a STRONGER freshness
+      guarantee than ``--force-reinstall``: the exact checked-out tree is imported,
+      by construction. No venv mutation, so no file lock is needed. Returns
+      ``(base_venv_dir, <source>)`` with a base venv, or ``(None, <source>)`` in
+      host-install mode (the caller runs ``HOST_PYTHON`` with that ``PYTHONPATH``).
 
     - **URL / version-pin source, or no source** (or no base venv): delegate to
       ``ensure_praktika_runtime`` (install the pinned wheel into / reuse the base
@@ -173,12 +184,37 @@ def resolve_praktika_runtime(
       not path-imported.
     """
     normalized = _normalize_source(source) if source else ""
-    if normalized and base_venv and not is_passthrough(normalized):
-        base_dir = _resolve_base_venv(base_venv, base_venv_root)
+    if normalized and not is_passthrough(normalized):
+        # Local checkout source: run Praktika straight from the tree via PYTHONPATH
+        # (no per-task install). On the base venv's python when there is one, else
+        # on host python (host-install mode) -- both carry Praktika's baked runtime
+        # deps, and the checkout overrides the baked Praktika via PYTHONPATH.
+        if base_venv:
+            base_dir = _resolve_base_venv(base_venv, base_venv_root)
+            if log is not None:
+                log.info("Running Praktika from checkout %s via PYTHONPATH", normalized)
+            return base_dir, normalized
         if log is not None:
-            log.info("Running Praktika from checkout %s via PYTHONPATH", normalized)
-        return base_dir, normalized
+            log.info(
+                "Running Praktika from checkout %s via PYTHONPATH on host python %s",
+                normalized,
+                HOST_PYTHON,
+            )
+        return None, normalized
 
+    if not normalized and not base_venv:
+        # Host-install (no-venv) mode: Praktika is baked into host python at image
+        # build time (no base venv, no runtime source). Signal the caller with a
+        # None venv_dir -> run `HOST_PYTHON -m praktika` directly.
+        if log is not None:
+            log.info("Running Praktika from host python %s", HOST_PYTHON)
+        return None, None
+
+    # Passthrough source (wheel URL / version pin) with no base venv builds an
+    # isolated venv from that spec alone. Praktika declares no core deps, so such a
+    # venv lacks requests/boto3/pytest. Known limitation: per-run version pinning
+    # (ci_config.praktika_version as a wheel/spec) is unsupported in host-install
+    # mode -- set a base venv (PRAKTIKA_BASE_VENV) if you need it.
     venv_dir = ensure_praktika_runtime(
         source,
         base_venv=base_venv,
@@ -190,16 +226,23 @@ def resolve_praktika_runtime(
     return venv_dir, None
 
 
-def praktika_command(venv_dir: str | os.PathLike[str], *args: str) -> list[str]:
+def praktika_command(
+    venv_dir: str | os.PathLike[str] | None, *args: str
+) -> list[str]:
     # Use safe path mode so the controller runs Praktika from the selected venv,
-    # without Python prepending the current working directory to sys.path.
-    return [str(Path(venv_dir) / "bin" / "python"), "-P", "-m", "praktika", *args]
+    # without Python prepending the current working directory to sys.path. A None
+    # venv_dir is host-install mode: run Praktika with the host interpreter.
+    python = HOST_PYTHON if venv_dir is None else str(Path(venv_dir) / "bin" / "python")
+    return [python, "-P", "-m", "praktika", *args]
 
 
 def venv_env(
-    venv_dir: str | os.PathLike[str], base_env: dict[str, str] | None = None
+    venv_dir: str | os.PathLike[str] | None, base_env: dict[str, str] | None = None
 ) -> dict[str, str]:
     env = dict(base_env or os.environ)
+    if venv_dir is None:
+        # Host-install mode: no venv to activate; host python is already on PATH.
+        return env
     env["VIRTUAL_ENV"] = str(venv_dir)
     env["PATH"] = f"{Path(venv_dir) / 'bin'}:{env.get('PATH', '')}"
     return env

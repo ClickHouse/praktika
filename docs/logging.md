@@ -5,8 +5,9 @@ reach CloudWatch, and the opt-in **system-log streamer** that captures why the
 controller process can be killed without leaving a trace in its own log (e.g.
 an OOM kill).
 
-All of the wiring below is baked into the AMI at build time in
-[`praktika/infrastructure/native/image_builder.py`](../praktika/infrastructure/native/image_builder.py).
+All of the wiring below is baked into the AMI at build time by the project's
+`ci/infrastructure/image_builder.py` (scaffolded from
+[`praktika/_templates/project_image_builder.py.tmpl`](../praktika/_templates/project_image_builder.py.tmpl)).
 Changing it requires an image rebuild, not just a redeploy of `user_data`.
 
 ## What ships to CloudWatch

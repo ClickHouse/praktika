@@ -13,13 +13,24 @@ _UBUNTU_26_04_ARM64_SSM_PATH = "/aws/service/canonical/ubuntu/server/26.04/stabl
 _UBUNTU_26_04_X86_64_SSM_PATH = "/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 
 
-def _resolve_ssm_ami(region: str, path: str, label: str) -> str:
+def resolve_ssm_ami(region: str, path: str, label: str = "") -> str:
+    """Resolve an AMI ID from an AWS SSM public parameter path for ``region``.
+
+    Projects pin ``ImageBuilder.Config.parent_image_ssm`` to one of these paths
+    (the ``AMI_*`` constants in the project's ci/infrastructure/image_builder.py)
+    so the distro + major version lives in the project config, not inside praktika
+    — a praktika upgrade can no longer silently move a project's OS — while the
+    latest *patch* still resolves at deploy time."""
     from praktika.infrastructure._utils import aws_client
 
     ssm = aws_client("ssm", region, "ami-lookup")
     value = ssm.get_parameter(Name=path)["Parameter"]["Value"]
-    print(f"Resolved {label} AMI for {region}: {value}")
+    print(f"Resolved {label or path} AMI for {region}: {value}")
     return value
+
+
+def _resolve_ssm_ami(region: str, path: str, label: str) -> str:
+    return resolve_ssm_ami(region, path, label)
 
 
 def resolve_al2023_arm64_ami(region: str) -> str:

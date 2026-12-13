@@ -99,6 +99,9 @@ praktika = [
     "infrastructure/native/debug_connect.py",
     "infrastructure/native/docker_proxy_user_data.sh",
 ]
+"praktika._templates" = [
+    "project_image_builder.py.tmpl",
+]
 
 [tool.black]
 line-length = 88

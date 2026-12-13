@@ -27,6 +27,7 @@ class ImageBuilder:
 
         image_recipe_version: str = "1.0.0"
         parent_image: str = ""  # AMI id or Image Builder managed image ARN
+        parent_image_ssm: str = ""  # AWS SSM public-parameter path -> AMI id
         parent_image_resolver: Optional[Callable[[str], str]] = None
         components: List[str] = field(default_factory=list)  # list of component ARNs
         inline_components: List[Dict[str, Any]] = field(default_factory=list)
@@ -371,7 +372,17 @@ class ImageBuilder:
                     f"image_recipe_name must be set for ImageBuilder '{self.name}'"
                 )
             if not self.parent_image:
-                if self.parent_image_resolver:
+                if self.parent_image_ssm:
+                    from .native.configs import resolve_ssm_ami
+
+                    self.parent_image = resolve_ssm_ami(
+                        self.region, self.parent_image_ssm
+                    )
+                    if not self.parent_image:
+                        raise Exception(
+                            f"parent_image_ssm resolved to empty AMI for ImageBuilder '{self.name}'"
+                        )
+                elif self.parent_image_resolver:
                     self.parent_image = self.parent_image_resolver(self.region)
                     if not self.parent_image:
                         raise Exception(

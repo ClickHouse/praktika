@@ -2,9 +2,12 @@ import pytest
 
 from praktika.infrastructure.image_builder import ImageBuilder
 from praktika.infrastructure.launch_template import LaunchTemplate
-from praktika.infrastructure.native.image_builder import (
+
+# The runner-image recipe now lives in the project (scaffolded from
+# praktika/_templates/project_image_builder.py.tmpl); exercise praktika's own copy.
+from ci.infrastructure.image_builder import (
+    build_ubuntu_image,
     create_image_test_component,
-    create_ubuntu_image_builder_config,
 )
 from praktika.infrastructure.native.orchestrator_pool import OrchestratorPool
 from praktika.infrastructure.native.runner_pool import RunnerPool
@@ -484,7 +487,7 @@ def test_create_image_test_component_builds_test_phase_component():
 
 
 def test_ubuntu_image_builder_factory_uses_valid_component_names(monkeypatch):
-    builder = create_ubuntu_image_builder_config(
+    builder = build_ubuntu_image(
         name="silk-ci-arm64-image",
         version="1.2.3",
         controller_package="praktika-controller",

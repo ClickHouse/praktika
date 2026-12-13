@@ -404,22 +404,23 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
             '"log_group_name": "/${PRAKTIKA_PROJECT_SLUG}/praktika-controller"'
             in cloudwatch_configure
         )
+        # Host-install (no-venv) mode: no base venv; Praktika and the project's
+        # job deps are baked into host python by the controller-runtime component.
+        assert builder.prebuilt_venvs == []
+        runtime_component = builder.inline_components[1]
         assert (
-            builder.prebuilt_venvs[0].name
-            == "praktika-runtime-0.0.1"
+            runtime_component["name"]
+            == f"{project_slug}-praktika-controller-runtime"
         )
-        packages = builder.prebuilt_venvs[0].packages
-        assert "pytest>=7.0.0" in packages
-        assert "anthropic[bedrock]" not in packages
-        # Praktika's runtime deps (boto3/PyJWT/cryptography/requests) come from
-        # the `infrastructure` extra rather than being enumerated.
-        assert any(
-            pkg.startswith("praktika[infrastructure]==") for pkg in packages
-        )
-        # The scaffolding pins praktika from PyPI at the current release version
-        # (dev suffix stripped) so image builds are reproducible.
+        runtime_cmds = "\n".join(runtime_component["commands"])
+        assert "pytest>=7.0.0" in runtime_cmds
+        assert "anthropic[bedrock]" not in runtime_cmds
+        # Praktika's runtime deps (boto3/PyJWT/cryptography/requests) come from the
+        # `infrastructure` extra rather than being enumerated. The scaffolding pins
+        # praktika from PyPI at the current release version (dev suffix stripped)
+        # so image builds are reproducible.
         version = release_version(current_praktika_version())
-        assert packages[-1] == f"praktika[infrastructure]=={version}"
+        assert f"praktika[infrastructure]=={version}" in runtime_cmds
     assert cloud.orchestrator_pool.vpc_name == f"{project_slug}-vpc"
     assert cloud.orchestrator_pool.launch_template.vpc_name == f"{project_slug}-vpc"
     assert cloud.orchestrator_pool.autoscaling_group.vpc_name == f"{project_slug}-vpc"
@@ -574,10 +575,18 @@ def test_run_init_interactive_supports_oss_storage_and_ubuntu_images(
         'S3_ARTIFACT_BUCKET = f"{PROJECT_SLUG}-artifacts-{AWS_REGION}"'
         in settings_text
     )
-    assert "Components.create_ubuntu_image_builder_config(" in infra_text
-    assert infra_text.count("Components.create_ubuntu_image_builder_config(") == 2
-    assert "Components.create_image_test_component(" in infra_text
-    assert "Components.create_awslinux_image_builder_config(" not in infra_text
+    # The image recipe lives in the scaffolded, project-owned
+    # ci/infrastructure/image_builder.py; projects.py calls build_* from it.
+    assert "from ci.infrastructure import image_builder" in infra_text
+    assert "image_builder.build_ubuntu_image(" in infra_text
+    assert infra_text.count("image_builder.build_ubuntu_image(") == 2
+    assert "image_builder.create_image_test_component(" in infra_text
+    assert "image_builder.build_awslinux_image(" not in infra_text
+    image_builder_text = (
+        tmp_path / "ci/infrastructure/image_builder.py"
+    ).read_text(encoding="utf8")
+    assert "def build_ubuntu_image(" in image_builder_text
+    assert "def build_awslinux_image(" in image_builder_text
     assert 'name="artifacts-eu-north-1"' in infra_text
     assert "ai_assist=Workflow.AIAssist.Config(" in (
         tmp_path / "ci/workflows/pull_request.py"
@@ -664,18 +673,10 @@ def test_run_init_interactive_supports_oss_storage_and_ubuntu_images(
 
     assert all("." not in name for name in captured_component_names)
     assert f"{project_slug}-project-image-test" in captured_component_names
-    assert {
-        (
-            f"{project_slug}-ci-arm64-image-"
-            f"praktika-runtime-"
-            f"0-0-1-venv"
-        ),
-        (
-            f"{project_slug}-ci-x86_64-image-"
-            f"praktika-runtime-"
-            f"0-0-1-venv"
-        ),
-    }.issubset(captured_component_names)
+    # Host-install (no-venv) mode: Praktika is baked into host python by the
+    # controller-runtime component, so NO prebaked base-venv component is created.
+    assert f"{project_slug}-praktika-controller-ubuntu-runtime" in captured_component_names
+    assert not any(name.endswith("-venv") for name in captured_component_names)
 
 
 def test_run_init_interactive_auto_creates_missing_settings_and_workflow(

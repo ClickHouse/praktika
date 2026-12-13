@@ -20,6 +20,14 @@ PRAKTIKA_MARKERS = {
     "infrastructure": Path("ci/infrastructure/projects.py"),
 }
 
+# The runner-image recipe (OS packages, controller runtime + systemd service,
+# image tests) is scaffolded into the project as this module -- project-owned,
+# not hidden inside praktika -- from the static template resource below.
+IMAGE_BUILDER_MODULE = Path("ci/infrastructure/image_builder.py")
+_IMAGE_BUILDER_TEMPLATE = (
+    Path(__file__).parent / "_templates" / "project_image_builder.py.tmpl"
+)
+
 
 @dataclasses.dataclass
 class InitAnswers:
@@ -61,9 +69,10 @@ class InitAnswers:
 
     @property
     def image_builder_factory(self) -> str:
+        # Builder from the scaffolded ci/infrastructure/image_builder.py module.
         if self.image_base == "ubuntu":
-            return "create_ubuntu_image_builder_config"
-        return "create_awslinux_image_builder_config"
+            return "build_ubuntu_image"
+        return "build_awslinux_image"
 
     @property
     def gh_auth_lambda_name(self) -> str:
@@ -483,7 +492,11 @@ def _settings_template(answers: InitAnswers) -> str:
 
         GH_AUTH_LAMBDA_NAME = f"{{PROJECT_SLUG}}-gh-token"
         GH_AUTH_LAMBDA_REGION = AWS_REGION
-        PRAKTIKA_BASE_VENV = "praktika-runtime-0.0.1"
+        # Host-install (no-venv) mode: Praktika is baked into host python by the
+        # image builder (see infrastructure/projects.py), so no base venv. Empty =>
+        # the controller runs `python3 -m praktika` from host python. Set a name
+        # here only if the project needs multiple Praktika versions on one runner.
+        PRAKTIKA_BASE_VENV = ""
 
         # GitHub Checks API rate-limit tuning — raise these on very large CI
         # (many concurrent PRs sharing one GitHub App installation's rate-limit
@@ -627,10 +640,10 @@ def _infrastructure_template(answers: InitAnswers) -> str:
         )
     return textwrap.dedent(
         f"""\
+        from ci.infrastructure import image_builder
         from praktika.infrastructure import (
             CloudInfrastructure,
             Components,
-            ImageBuilder,
             Storage,
             VPC,
         )
@@ -676,22 +689,20 @@ def _infrastructure_template(answers: InitAnswers) -> str:
 
         def _image_builders():
             image_recipe_version = "1.0.0"
-            prebuilt_venvs = [
-                # The `infrastructure` extra pulls Praktika's runtime deps
-                # (boto3/PyJWT/cryptography/requests) automatically; pytest is
-                # an optional extra the runner needs, so list it explicitly.
-                ImageBuilder.PrebuiltVenv(
-                    name=Settings.PRAKTIKA_BASE_VENV,
-                    packages=[
-                        "pytest>=7.0.0",
-                        "pytest-reportlog>=0.4.0",
-{optional_ai_package}                        _PRAKTIKA_PACKAGE,
-                    ],
-                    description="CI runtime venv",
-                ),
-            ]
+            # Host-install (no-venv) mode: Praktika (host_praktika_package) and the
+            # project's own job deps (host_packages) are baked straight into host
+            # python, and the controller runs `python3 -m praktika` directly
+            # (PRAKTIKA_BASE_VENV="" in settings). The `infrastructure` extra on
+            # _PRAKTIKA_PACKAGE pulls Praktika's runtime deps automatically; pytest
+            # is listed explicitly. If you need multiple Praktika versions on one
+            # runner, set a base-venv name in settings and pass
+            # prebuilt_venvs=[ImageBuilder.PrebuiltVenv(...)] instead of host_*.
+            host_packages = [
+                "pytest>=7.0.0",
+                "pytest-reportlog>=0.4.0",
+{optional_ai_package}            ]
             custom_image_tests = [
-                Components.create_image_test_component(
+                image_builder.create_image_test_component(
                     name="project-image-test",
                     commands=[
                         "test -d /opt/praktika/work",
@@ -700,19 +711,21 @@ def _infrastructure_template(answers: InitAnswers) -> str:
                 ),
             ]
             return [
-                Components.{answers.image_builder_factory}(
+                image_builder.{answers.image_builder_factory}(
                     name="ci-arm64-image",
                     version=image_recipe_version,
                     controller_package=_PRAKTIKA_CONTROLLER_WHL,
-                    prebuilt_venvs=prebuilt_venvs,
+                    host_praktika_package=_PRAKTIKA_PACKAGE,
+                    host_packages=host_packages,
                     components=custom_image_tests,
                     instance_types=["c8g.large"],
                 ),
-                Components.{answers.image_builder_factory}(
+                image_builder.{answers.image_builder_factory}(
                     name="ci-x86_64-image",
                     version=image_recipe_version,
                     controller_package=_PRAKTIKA_CONTROLLER_WHL,
-                    prebuilt_venvs=prebuilt_venvs,
+                    host_praktika_package=_PRAKTIKA_PACKAGE,
+                    host_packages=host_packages,
                     components=custom_image_tests,
                     instance_types=["c7a.large"],
                 ),
@@ -836,6 +849,12 @@ def _infrastructure_template(answers: InitAnswers) -> str:
     ).lstrip()
 
 
+def _image_builder_module_template(answers: InitAnswers) -> str:
+    # Static resource copied verbatim into the project (no interpolation): it is
+    # the project's own, editable copy of the runner-image recipe.
+    return _IMAGE_BUILDER_TEMPLATE.read_text(encoding="utf-8")
+
+
 def _render_files(answers: InitAnswers) -> Dict[str, Dict[Path, str] | str]:
     return {
         "settings": _settings_template(answers),
@@ -843,7 +862,10 @@ def _render_files(answers: InitAnswers) -> Dict[str, Dict[Path, str] | str]:
             PRAKTIKA_MARKERS["workflows"] / "pull_request.py": _pull_request_workflow_template(answers),
             PRAKTIKA_MARKERS["workflows"] / "main_ci.py": _main_ci_workflow_template(answers),
         },
-        "infrastructure": _infrastructure_template(answers),
+        "infrastructure": {
+            PRAKTIKA_MARKERS["infrastructure"]: _infrastructure_template(answers),
+            IMAGE_BUILDER_MODULE: _image_builder_module_template(answers),
+        },
     }
 
 
@@ -854,7 +876,10 @@ def _component_file_targets() -> Dict[str, List[Path]]:
             PRAKTIKA_MARKERS["workflows"] / "pull_request.py",
             PRAKTIKA_MARKERS["workflows"] / "main_ci.py",
         ],
-        "infrastructure": [PRAKTIKA_MARKERS["infrastructure"]],
+        "infrastructure": [
+            PRAKTIKA_MARKERS["infrastructure"],
+            IMAGE_BUILDER_MODULE,
+        ],
     }
 
 
