@@ -67,7 +67,7 @@
             <a id="nextFileLink" class="nav" href="z_bab6a016e3943c0e_s3_proxy_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-14 11:39 +0000
+            created at 2026-12-14 19:30 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -472,12 +472,12 @@
     <p class="run"><span class="n"><a id="t388" href="#t388">388</a></span><span class="t">    <span class="nam">capacity_reserve</span><span class="op">:</span> <span class="nam">int</span> <span class="op">=</span> <span class="num">0</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t389" href="#t389">389</a></span><span class="t">    <span class="com"># Scale-up pacing for auto-scaled pools (ignored when scaling is Disabled):</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t390" href="#t390">390</a></span><span class="t">    <span class="com"># the fraction (0, 1] of the outstanding demand gap the autoscaler closes each</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t391" href="#t391">391</a></span><span class="t">    <span class="com"># iteration. 0.8 (default) closes most of the gap each iteration; 0.3 is a</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t392" href="#t392">392</a></span><span class="t">    <span class="com"># gentler ramp; 1.0 covers the whole backlog at once (lowest queue wait,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t393" href="#t393">393</a></span><span class="t">    <span class="com"># higher chance of transient over-provisioning). The iteration period is the</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t394" href="#t394">394</a></span><span class="t">    <span class="com"># autoscaler schedule (pool_autoscaler_interval_seconds, default 60s), which</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t395" href="#t395">395</a></span><span class="t">    <span class="com"># is global across pools.</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t396" href="#t396">396</a></span><span class="t">    <span class="nam">scale_coefficient</span><span class="op">:</span> <span class="nam">float</span> <span class="op">=</span> <span class="num">0.8</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t391" href="#t391">391</a></span><span class="t">    <span class="com"># iteration. 1.0 (default) covers the whole backlog at once (lowest queue wait,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t392" href="#t392">392</a></span><span class="t">    <span class="com"># higher chance of transient over-provisioning); 0.8 closes most of the gap each</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t393" href="#t393">393</a></span><span class="t">    <span class="com"># iteration; 0.3 is a gentler ramp. The iteration period is the autoscaler</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t394" href="#t394">394</a></span><span class="t">    <span class="com"># schedule (pool_autoscaler_interval_seconds, default 60s), which is global</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t395" href="#t395">395</a></span><span class="t">    <span class="com"># across pools.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t396" href="#t396">396</a></span><span class="t">    <span class="nam">scale_coefficient</span><span class="op">:</span> <span class="nam">float</span> <span class="op">=</span> <span class="num">1.0</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t397" href="#t397">397</a></span><span class="t">    <span class="nam">ext</span><span class="op">:</span> <span class="nam">Dict</span><span class="op">[</span><span class="nam">str</span><span class="op">,</span> <span class="nam">Any</span><span class="op">]</span> <span class="op">=</span> <span class="nam">field</span><span class="op">(</span><span class="nam">default_factory</span><span class="op">=</span><span class="nam">dict</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t398" href="#t398">398</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t399" href="#t399">399</a></span><span class="t">    <span class="nam">launch_template</span><span class="op">:</span> <span class="nam">LaunchTemplate</span><span class="op">.</span><span class="nam">Config</span> <span class="op">=</span> <span class="nam">field</span><span class="op">(</span><span class="nam">init</span><span class="op">=</span><span class="key">False</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
@@ -774,7 +774,7 @@
             <a class="nav" href="z_bab6a016e3943c0e_s3_proxy_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-14 11:39 +0000
+            created at 2026-12-14 19:30 +0000
         </p>
     </div>
 </footer>

@@ -67,7 +67,7 @@
             <a id="nextFileLink" class="nav" href="z_bab6a016e3943c0e_lambda_slack_app_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-14 11:39 +0000
+            created at 2026-12-14 19:30 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -96,11 +96,11 @@
     <p class="pln"><span class="n"><a id="t12" href="#t12">12</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t13" href="#t13">13</a></span><span class="t"><span class="com"># Default fraction of the outstanding demand gap a pool closes per autoscaler</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t14" href="#t14">14</a></span><span class="t"><span class="com"># iteration (see _calculate_desired_capacity). A pool can override it per-pool via</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t15" href="#t15">15</a></span><span class="t"><span class="com"># its scale_coefficient; 0.8 (default) closes most of the gap each iteration,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t16" href="#t16">16</a></span><span class="t"><span class="com"># 0.3 reproduces the historical gradual ramp, 1.0 covers the whole gap at once</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t17" href="#t17">17</a></span><span class="t"><span class="com"># (one instance per queued/in-flight task). Mirrored by</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t15" href="#t15">15</a></span><span class="t"><span class="com"># its scale_coefficient; 1.0 (default) covers the whole gap at once (one instance</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t16" href="#t16">16</a></span><span class="t"><span class="com"># per queued/in-flight task, lowest queue wait), 0.8 closes most of the gap each</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t17" href="#t17">17</a></span><span class="t"><span class="com"># iteration, 0.3 reproduces the historical gradual ramp. Mirrored by</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t18" href="#t18">18</a></span><span class="t"><span class="com"># RunnerPool.scale_coefficient on the config side.</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t19" href="#t19">19</a></span><span class="t"><span class="nam">DEFAULT_SCALE_COEFFICIENT</span> <span class="op">=</span> <span class="num">0.8</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t19" href="#t19">19</a></span><span class="t"><span class="nam">DEFAULT_SCALE_COEFFICIENT</span> <span class="op">=</span> <span class="num">1.0</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t20" href="#t20">20</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t21" href="#t21">21</a></span><span class="t"><span class="com"># S3 key prefix (under the project artifact bucket) where this autoscaler</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t22" href="#t22">22</a></span><span class="t"><span class="com"># publishes each ASG&#x27;s current target AMI. Must match the consumer side in</span>&nbsp;</span><span class="r"></span></p>
@@ -403,7 +403,7 @@
             <a class="nav" href="z_bab6a016e3943c0e_lambda_slack_app_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-14 11:39 +0000
+            created at 2026-12-14 19:30 +0000
         </p>
     </div>
 </footer>
