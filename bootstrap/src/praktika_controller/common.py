@@ -1056,6 +1056,22 @@ def warm_branches(repo, patterns, token, work_dir, log=None, timeout=600):
              "--no-recurse-submodules", "origin", *branches],
             "warm: unshallow history (treeless)",
         )
+        # The depth-1 tip fetch above runs before origin is a promisor remote, so
+        # its pack lands WITHOUT a `.promisor` sidecar while the treeless unshallow
+        # leaves most history trees missing. That mix (a non-promisor pack whose
+        # closure reaches absent trees) deterministically crashes git >= 2.48's
+        # index-pack "repack local links" step on the adopt-time `--filter=tree:0`
+        # delta fetch: `BUG: pack-objects.c: should_include_obj should only be
+        # called on existing objects` -> signal 6 -> every clone falls back to cold.
+        # Mark every pack promisor (origin IS the promisor remote; the missing trees
+        # are lazily fetchable) so the whole warm repo is a consistent partial clone
+        # and index-pack skips the buggy local-links walk.
+        pack_dir = os.path.join(warm, ".git", "objects", "pack")
+        for f in os.listdir(pack_dir):
+            if f.endswith(".pack"):
+                sidecar = os.path.join(pack_dir, f[:-len(".pack")] + ".promisor")
+                if not os.path.exists(sidecar):
+                    open(sidecar, "a").close()
         # Materialize the first branch as the worktree now (idle), so the per-task
         # adopt's `checkout -f <head>` only rewrites the PR's changed files instead
         # of the whole ~30k-file tree. Its tip tree+blobs are already local (from
