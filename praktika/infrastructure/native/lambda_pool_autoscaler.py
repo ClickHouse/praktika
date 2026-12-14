@@ -12,11 +12,11 @@ CAPACITY_S3_KEY = "pool_capacity.json"
 
 # Default fraction of the outstanding demand gap a pool closes per autoscaler
 # iteration (see _calculate_desired_capacity). A pool can override it per-pool via
-# its scale_coefficient; 0.8 (default) closes most of the gap each iteration,
-# 0.3 reproduces the historical gradual ramp, 1.0 covers the whole gap at once
-# (one instance per queued/in-flight task). Mirrored by
+# its scale_coefficient; 1.0 (default) covers the whole gap at once (one instance
+# per queued/in-flight task, lowest queue wait), 0.8 closes most of the gap each
+# iteration, 0.3 reproduces the historical gradual ramp. Mirrored by
 # RunnerPool.scale_coefficient on the config side.
-DEFAULT_SCALE_COEFFICIENT = 0.8
+DEFAULT_SCALE_COEFFICIENT = 1.0
 
 # S3 key prefix (under the project artifact bucket) where this autoscaler
 # publishes each ASG's current target AMI. Must match the consumer side in
