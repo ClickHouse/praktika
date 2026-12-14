@@ -1236,9 +1236,10 @@ class Result(MetaClasses.Serializable):
         output = "\n".join(info_lines)
         extracted = info_extractor(output) if info_extractor is not None else None
         if extracted is not None:
-            # The extractor condensed the output; the full log stays attached as a file.
+            # The extractor surfaced the meaningful part inline, so the raw log
+            # attaches only when the caller asks for it with with_log.
             info_lines = extracted.splitlines()
-            truncated = True
+            truncated = False
         else:
             info_lines, truncated = Result._truncate_info_head_tail(info_lines)
 
