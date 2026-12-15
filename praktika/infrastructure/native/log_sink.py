@@ -92,6 +92,15 @@ class LogSink:
     # Runtime writer tool inside the shipper (chdb today; the seam leaves room
     # for a pyarrow/duckdb writer without changing the provisioning side).
     writer: str = "chdb"
+    # How the shipper reaches the box:
+    #   "boot_install" (default) — the component pip-installs the wheel + chdb at
+    #     boot and user_data_block() renders the full install+unit block. Right for
+    #     single pip-at-boot components like S3Proxy/DockerProxy.
+    #   "baked" — the shipper + chdb are already in the AMI (base venv) and a baked
+    #     systemd unit is tag-activated at boot. user_data_block() renders nothing;
+    #     the component only contributes iam_statements(). Right for the runner
+    #     fleet, where per-boot pip-installing chdb across churn would be wasteful.
+    deploy_mode: str = "boot_install"
 
     # --- cloudwatch backend ---
     # Log group the files ship to. The role's CloudWatchAgentServerPolicy creates
@@ -166,6 +175,11 @@ class LogSink:
         ``region_var`` is the shell variable the script resolved the instance
         region into (expanded at boot, not here)."""
         self.validate()
+        # Baked deploy: the unit + chdb live in the AMI and are tag-activated at
+        # boot by the image's configure script, so there is nothing to splice into
+        # user_data. The component still contributes iam_statements().
+        if self.deploy_mode == "baked":
+            return ""
         if self.backend == CLOUDWATCH:
             return self._cloudwatch_block(region_var)
         if self.backend == CHDB_DATALAKE:

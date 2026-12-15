@@ -38,25 +38,47 @@ import urllib.request
 
 # --- instance metadata -----------------------------------------------------
 
+def _imds_token() -> str:
+    return urllib.request.urlopen(
+        urllib.request.Request(
+            "http://169.254.169.254/latest/api/token",
+            method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+        ),
+        timeout=2,
+    ).read().decode()
+
+
+def _imds(path: str) -> str:
+    token = _imds_token()
+    return urllib.request.urlopen(
+        urllib.request.Request(
+            f"http://169.254.169.254/latest/meta-data/{path}",
+            headers={"X-aws-ec2-metadata-token": token},
+        ),
+        timeout=2,
+    ).read().decode().strip()
+
+
 def _imds_instance_id() -> str:
     try:
-        token = urllib.request.urlopen(
-            urllib.request.Request(
-                "http://169.254.169.254/latest/api/token",
-                method="PUT",
-                headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
-            ),
-            timeout=2,
-        ).read().decode()
-        return urllib.request.urlopen(
-            urllib.request.Request(
-                "http://169.254.169.254/latest/meta-data/instance-id",
-                headers={"X-aws-ec2-metadata-token": token},
-            ),
-            timeout=2,
-        ).read().decode().strip()
+        return _imds("instance-id")
     except Exception:
         return "unknown"
+
+
+def _resolve_region(explicit: str) -> str:
+    """Region for the S3 upload: --region, else env, else the instance's own
+    region from IMDS. Baked systemd units may carry none of the first two."""
+    if explicit:
+        return explicit
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION"):
+        if os.environ.get(var):
+            return os.environ[var]
+    try:
+        return _imds("placement/region")
+    except Exception:
+        return ""
 
 
 # --- state (offsets / cursors) ---------------------------------------------
@@ -239,6 +261,7 @@ def main(argv=None) -> int:
 
     os.makedirs(args.state_dir, exist_ok=True)
     instance_id = _imds_instance_id()
+    region = _resolve_region(args.region)
 
     # Collect new records per source, remembering the candidate next state so we
     # only persist it after the upload lands (at-least-once).
@@ -276,7 +299,7 @@ def main(argv=None) -> int:
     out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
     try:
         _WRITERS[args.writer](rows, out_path)
-        _upload(out_path, args.bucket, key, args.region)
+        _upload(out_path, args.bucket, key, region)
     finally:
         try:
             os.remove(out_path)

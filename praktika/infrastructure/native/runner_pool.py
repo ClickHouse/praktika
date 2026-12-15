@@ -589,6 +589,29 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
+            # Datalake log shipping (opt-in via ext["datalake_logs"]): grant
+            # s3:PutObject on the artifact bucket's component-logs/ prefix so the
+            # baked shipper can write Parquet. Reuses LogSink so the grant matches
+            # the proxy's exactly. The on-box unit is baked into the AMI and
+            # tag-activated; this only adds the IAM.
+            if self.ext.get("datalake_logs"):
+                from .log_sink import CHDB_DATALAKE, LogSink
+
+                datalake_bucket = (
+                    (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "")
+                    .strip()
+                    .split("/")[0]
+                )
+                if datalake_bucket:
+                    runner_statements.extend(
+                        LogSink(
+                            backend=CHDB_DATALAKE,
+                            deploy_mode="baked",
+                            component=self.name,
+                            files=["/var/log/praktika-controller.log"],
+                            datalake_bucket=datalake_bucket,
+                        ).iam_statements()
+                    )
             self.ec2_role = IAMRole.Config(
                 name=f"{self.name}-role",
                 trust_service="ec2.amazonaws.com",
@@ -633,6 +656,12 @@ class RunnerPool:
             # next to its log stream. Opt-in: custom metrics are billed per
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
+        if self.ext.get("datalake_logs"):
+            # Activates the baked praktika-log-shipper at boot: ships the
+            # controller (+system) logs to the artifact bucket as Parquet,
+            # grep-able by instance_id, alongside the CloudWatch streams. The
+            # shipper reads this bucket from the praktika_artifact_bucket tag above.
+            runtime_tags["praktika_datalake_logs"] = "1"
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the

@@ -418,6 +418,41 @@ case "$(printf '%s' "${PRAKTIKA_SYSTEM_LOGS:-}" | tr '[:upper:]' '[:lower:]')" i
     systemctl disable --now praktika-system-logs || true
     ;;
 esac
+
+# The datalake log shipper (chDB -> Parquet on S3) is baked into every image but
+# stays off unless the pool opts in via the praktika_datalake_logs instance tag.
+# When on, it ships /var/log/praktika-controller.log (+ praktika-system.log) to the
+# artifact bucket under component-logs/, grep-able by instance_id, ALONGSIDE the
+# CloudWatch streams above (transition: both run). The base venv (with praktika +
+# chdb) and the systemd units are baked; here we only resolve the per-instance
+# config (bucket, pool, interpreter) and flip the units on.
+PRAKTIKA_DATALAKE_LOGS=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_datalake_logs || true)
+case "$(printf '%s' "${PRAKTIKA_DATALAKE_LOGS:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on|enabled)
+    PRAKTIKA_ARTIFACT_BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
+    SHIPPER_PY=$(ls /opt/praktika/base-venvs/*/bin/python 2>/dev/null | head -1 || true)
+    if [ -n "$PRAKTIKA_ARTIFACT_BUCKET" ] && [ -n "$SHIPPER_PY" ]; then
+      mkdir -p /etc/praktika /var/lib/praktika-log-shipper
+      cat > /etc/praktika/log-shipper.env <<ENVEOF
+PRAKTIKA_SHIPPER_PYTHON=$SHIPPER_PY
+PRAKTIKA_LOG_SINK_BUCKET=$PRAKTIKA_ARTIFACT_BUCKET
+PRAKTIKA_LOG_SINK_COMPONENT=${PRAKTIKA_POOL:-runner}
+ENVEOF
+      systemctl enable --now praktika-log-shipper.timer || true
+      # Best-effort final flush on shutdown (ExecStop), same proven pattern as the
+      # proxy's Route53/tailscale cleanup units: runs while the network is still up.
+      systemctl enable --now praktika-log-shipper-flush.service || true
+    else
+      echo "praktika_datalake_logs set but artifact bucket or base venv missing; shipper not started" >&2
+      systemctl disable --now praktika-log-shipper.timer || true
+      systemctl disable --now praktika-log-shipper-flush.service || true
+    fi
+    ;;
+  *)
+    systemctl disable --now praktika-log-shipper.timer || true
+    systemctl disable --now praktika-log-shipper-flush.service || true
+    ;;
+esac
 """
     )
     # Follow the journal for the reasons the controller process can die without
@@ -451,6 +486,64 @@ StandardError=append:/var/log/praktika-system.log
 [Install]
 WantedBy=multi-user.target
 """
+    # Datalake log shipper units. Baked into every image; tag-activated at boot by
+    # the configure script above. The interpreter + bucket + component come from
+    # /etc/praktika/log-shipper.env (written at boot); ExecStart goes through
+    # `/bin/sh -c` so those env vars expand (systemd needs an absolute first token).
+    log_shipper_cmd = (
+        '"$PRAKTIKA_SHIPPER_PYTHON" -m praktika.infrastructure.native.log_shipper '
+        '--component "$PRAKTIKA_LOG_SINK_COMPONENT" '
+        '--bucket "$PRAKTIKA_LOG_SINK_BUCKET" --prefix component-logs --writer chdb '
+        "--state-dir /var/lib/praktika-log-shipper "
+        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log"
+    )
+    log_shipper_unit = (
+        """[Unit]
+Description=Praktika datalake log shipper (chDB -> Parquet on S3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/sh -c '"""
+        + log_shipper_cmd
+        + """'
+"""
+    )
+    log_shipper_timer = """[Unit]
+Description=Run the praktika datalake log shipper periodically
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+    # Final-window flush on shutdown/termination. Same ExecStop-on-shutdown pattern
+    # as the proxy's Route53/tailscale cleanup units, which also make network calls
+    # at stop time; runners self-terminate at idle, so this ships the last window
+    # (often the evidence of why the box went away) that the 60s timer would miss.
+    log_shipper_flush_unit = (
+        """[Unit]
+Description=Flush praktika logs to the datalake on shutdown
+Before=shutdown.target reboot.target halt.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/true
+ExecStop=/bin/sh -c '"""
+        + log_shipper_cmd
+        + """'
+
+[Install]
+WantedBy=multi-user.target
+"""
+    )
     unit = """[Unit]
 Description=Praktika Controller
 After=network.target docker.service
@@ -503,6 +596,19 @@ WantedBy=multi-user.target
             "/etc/systemd/system/praktika-system-logs.service",
             system_logs_unit,
         ),
+        # Datalake log shipper: baked, NOT enabled here. Activation is per-pool at
+        # boot via the praktika_datalake_logs instance tag, handled by the configure
+        # script above (same mechanism as praktika-system-logs).
+        _write_file_from_base64(
+            "/etc/systemd/system/praktika-log-shipper.service", log_shipper_unit
+        ),
+        _write_file_from_base64(
+            "/etc/systemd/system/praktika-log-shipper.timer", log_shipper_timer
+        ),
+        _write_file_from_base64(
+            "/etc/systemd/system/praktika-log-shipper-flush.service",
+            log_shipper_flush_unit,
+        ),
         "systemctl daemon-reload || true",
     ]
     return {
@@ -531,6 +637,13 @@ def _image_test_component(
         "systemctl cat praktika-controller",
         # Baked but intentionally not enabled at build time (tag-activated).
         "systemctl cat praktika-system-logs",
+        # Datalake log shipper: baked, tag-activated at boot (not enabled here).
+        "systemctl cat praktika-log-shipper.timer",
+        "systemctl cat praktika-log-shipper.service",
+        "systemctl cat praktika-log-shipper-flush.service",
+        # Any baked base venv must carry both the shipper module and chdb, or the
+        # tag-activated shipper would fail on-box. No-op when no base venv is baked.
+        """sh -c 'for PY in /opt/praktika/base-venvs/*/bin/python; do [ -x "$PY" ] && "$PY" -c "import chdb, praktika.infrastructure.native.log_shipper"; done'""",
         "test -x /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl",
         "aws --version",
         "git --version",

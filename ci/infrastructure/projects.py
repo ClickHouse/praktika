@@ -15,7 +15,10 @@ _PRAKTIKA_PACKAGE_BASE_URL = (
 # build (not the moving head alias), so image builds are reproducible and the
 # `-base` pools exercise a pinned version; bump = AMI rebake. The "+" local-version
 # separator must be %2B in the URL (a literal "+" 403s on S3; pip decodes it).
-_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+gf5d4986ffbf2"
+# TEST/branch base wheel: built from this branch so the baked base venv contains
+# the datalake log_shipper module (the frozen gf5d4986 wheel predates it). Re-pin
+# to a merged head wheel once PR #187 lands. See docs/releases.md.
+_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+logsink"
 _BASE_VERSION_URL = _PRAKTIKA_BASE_VERSION.replace("+", "%2B")
 _PRAKTIKA_BASE_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/praktika-{_BASE_VERSION_URL}-py3-none-any.whl"
@@ -48,6 +51,10 @@ def _runtime_prebuilt_venvs():
                 "pytest-reportlog>=0.4.0",
                 "anthropic[bedrock]",
                 "ruff==0.15.21",
+                # chDB: the datalake log shipper's writer (parses logs -> Parquet).
+                # Baked here so the tag-activated shipper has it without a per-boot
+                # install across the fleet. See praktika.infrastructure.native.log_sink.
+                "chdb",
                 f"praktika[infrastructure] @ {_PRAKTIKA_BASE_WHL}",
             ],
             description="CI runtime venv",
@@ -80,7 +87,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv (_runtime_prebuilt_venvs) or the
     # controller component. All recipes share one version and bump together.
-    recipe_version = "1.1.3"
+    recipe_version = "1.2.0"
 
     # Full image recipe lives in ci/infrastructure/image_builder.py (project-owned,
     # not hidden in praktika). Baked base venv (_runtime_prebuilt_venvs) carries
@@ -198,6 +205,7 @@ def _runner_pool(
     untrusted: bool = False,
     runtime_source: str = ".",
     host_metrics: bool = False,
+    datalake_logs: bool = True,
 ):
     ext = dict(ext) if ext is not None else {}
     # Opt-in CPU/mem/disk metrics to the CWAgent namespace so a runner that dies
@@ -205,6 +213,11 @@ def _runner_pool(
     # its log stream. Off by default: custom metrics are billed per metric.
     if host_metrics:
         ext["host_metrics"] = True
+    # Ship the controller (+system) logs to the artifact-bucket datalake as
+    # Parquet (chDB), grep-able by instance_id, alongside the CloudWatch streams.
+    # On for every pool here; the framework default is off.
+    if datalake_logs:
+        ext["datalake_logs"] = True
     # Pick the per-trust-tier S3 scopes (positive allow-lists; see the constants
     # above). Untrusted pr-* pools write their own PRs/ tier, trusted pools write
     # REFs/ — so an untrusted runner simply has no grant to write a trusted run's
@@ -389,6 +402,9 @@ _orchestrator_pool = Components.OrchestratorPool(
         # a silently killed controller (e.g. OOM) leaves a trace. See
         # praktika/docs/logging.md.
         "system_logs": True,
+        # Ship the orchestrator log to the artifact-bucket datalake as Parquet
+        # (chDB), grep-able by instance_id, alongside the CloudWatch streams.
+        "datalake_logs": True,
         # Run the orchestrator on the checkout's Praktika (not the AMI-baked
         # version), so PR/branch changes to the engine are exercised in
         # orchestration too. The `-base` orchestrator stays pinned. See
@@ -434,6 +450,9 @@ _orchestrator_pool_base = Components.OrchestratorPool(
         "iam_statements": [_ORCHESTRATOR_BEDROCK_IAM_STATEMENT],
         # See praktika/docs/logging.md; captures OOM/kill traces for the controller.
         "system_logs": True,
+        # Ship the orchestrator log to the artifact-bucket datalake (chDB -> Parquet),
+        # grep-able by instance_id, alongside the CloudWatch streams.
+        "datalake_logs": True,
         # This pool only runs the PR-event "PR Prev Version" (orchestrator_filter="base");
         # it has no push workflow. Empty list = the webhook Lambda rejects all push
         # events, so a main push isn't enqueued here only to match nothing and post a
@@ -465,7 +484,8 @@ _s3_proxy = Components.S3Proxy(
     tailscale_oauth_client_id_ssm="/praktika/tailscale/oauth-client-id",
     tailscale_oauth_client_secret_ssm="/praktika/tailscale/oauth-client-secret",
     # Signer + live-debug wrapper run from this wheel (installed at boot).
-    praktika_wheel=_PRAKTIKA_HEAD_WHL,
+    # TEST-ONLY (do not commit): branch wheel for the LogSink deploy test.
+    praktika_wheel="https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages/test-logsink/praktika-0.0.0-py3-none-any.whl",
     # proxied_buckets defaults to every project Storage bucket.
 )
 
