@@ -486,64 +486,6 @@ StandardError=append:/var/log/praktika-system.log
 [Install]
 WantedBy=multi-user.target
 """
-    # Datalake log shipper units. Baked into every image; tag-activated at boot by
-    # the configure script above. The interpreter + bucket + component come from
-    # /etc/praktika/log-shipper.env (written at boot); ExecStart goes through
-    # `/bin/sh -c` so those env vars expand (systemd needs an absolute first token).
-    log_shipper_cmd = (
-        '"$PRAKTIKA_SHIPPER_PYTHON" -m praktika.infrastructure.native.log_shipper '
-        '--component "$PRAKTIKA_LOG_SINK_COMPONENT" '
-        '--bucket "$PRAKTIKA_LOG_SINK_BUCKET" --prefix component-logs --writer chdb '
-        "--state-dir /var/lib/praktika-log-shipper "
-        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log"
-    )
-    log_shipper_unit = (
-        """[Unit]
-Description=Praktika datalake log shipper (chDB -> Parquet on S3)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/praktika/log-shipper.env
-ExecStart=/bin/sh -c '"""
-        + log_shipper_cmd
-        + """'
-"""
-    )
-    log_shipper_timer = """[Unit]
-Description=Run the praktika datalake log shipper periodically
-
-[Timer]
-OnBootSec=60s
-OnUnitActiveSec=60s
-AccuracySec=5s
-
-[Install]
-WantedBy=timers.target
-"""
-    # Final-window flush on shutdown/termination. Same ExecStop-on-shutdown pattern
-    # as the proxy's Route53/tailscale cleanup units, which also make network calls
-    # at stop time; runners self-terminate at idle, so this ships the last window
-    # (often the evidence of why the box went away) that the 60s timer would miss.
-    log_shipper_flush_unit = (
-        """[Unit]
-Description=Flush praktika logs to the datalake on shutdown
-Before=shutdown.target reboot.target halt.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-EnvironmentFile=/etc/praktika/log-shipper.env
-ExecStart=/bin/true
-ExecStop=/bin/sh -c '"""
-        + log_shipper_cmd
-        + """'
-
-[Install]
-WantedBy=multi-user.target
-"""
-    )
     unit = """[Unit]
 Description=Praktika Controller
 After=network.target docker.service
@@ -596,19 +538,10 @@ WantedBy=multi-user.target
             "/etc/systemd/system/praktika-system-logs.service",
             system_logs_unit,
         ),
-        # Datalake log shipper: baked, NOT enabled here. Activation is per-pool at
-        # boot via the praktika_datalake_logs instance tag, handled by the configure
-        # script above (same mechanism as praktika-system-logs).
-        _write_file_from_base64(
-            "/etc/systemd/system/praktika-log-shipper.service", log_shipper_unit
-        ),
-        _write_file_from_base64(
-            "/etc/systemd/system/praktika-log-shipper.timer", log_shipper_timer
-        ),
-        _write_file_from_base64(
-            "/etc/systemd/system/praktika-log-shipper-flush.service",
-            log_shipper_flush_unit,
-        ),
+        # The datalake log-shipper units are baked by a SEPARATE component
+        # (_praktika_log_shipper_component) to keep this component under Image
+        # Builder's 16000-char limit; the configure script above enables them at
+        # boot via the praktika_datalake_logs tag.
         "systemctl daemon-reload || true",
     ]
     return {
@@ -616,6 +549,93 @@ WantedBy=multi-user.target
         "platform": "Linux",
         "description": "Bake the Praktika controller service into the image",
         "commands": commands,
+    }
+
+
+def _praktika_log_shipper_component(name: str):
+    """Bake the datalake log-shipper systemd units (separate from the controller
+    component to stay under Image Builder's 16000-char-per-component limit).
+
+    Baked into every image but NOT enabled here; the controller component's
+    configure script (`praktika-configure-cloudwatch-agent`) activates them at boot
+    when the praktika_datalake_logs instance tag is set, writing
+    /etc/praktika/log-shipper.env (interpreter, bucket, component) that these units
+    read. The shipper parses /var/log/praktika-controller.log (+ system log) with
+    chDB and writes Parquet to the artifact bucket, grep-able by instance_id,
+    alongside the CloudWatch streams."""
+    # ExecStart goes through `/bin/sh -c` so the EnvironmentFile vars expand
+    # (systemd needs an absolute first token; the interpreter path is in a var).
+    cmd = (
+        '"$PRAKTIKA_SHIPPER_PYTHON" -m praktika.infrastructure.native.log_shipper '
+        '--component "$PRAKTIKA_LOG_SINK_COMPONENT" '
+        '--bucket "$PRAKTIKA_LOG_SINK_BUCKET" --prefix component-logs --writer chdb '
+        "--state-dir /var/lib/praktika-log-shipper "
+        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log"
+    )
+    service_unit = (
+        """[Unit]
+Description=Praktika datalake log shipper (chDB -> Parquet on S3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/sh -c '"""
+        + cmd
+        + """'
+"""
+    )
+    timer_unit = """[Unit]
+Description=Run the praktika datalake log shipper periodically
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+    # Final-window flush on shutdown/termination. Same ExecStop-on-shutdown pattern
+    # as the proxy's Route53/tailscale cleanup units, which also make network calls
+    # at stop time; runners self-terminate at idle, so this ships the last window
+    # (often the evidence of why the box went away) that the 60s timer would miss.
+    flush_unit = (
+        """[Unit]
+Description=Flush praktika logs to the datalake on shutdown
+Before=shutdown.target reboot.target halt.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/true
+ExecStop=/bin/sh -c '"""
+        + cmd
+        + """'
+
+[Install]
+WantedBy=multi-user.target
+"""
+    )
+    return {
+        "name": name,
+        "platform": "Linux",
+        "description": "Bake the Praktika datalake log-shipper units into the image",
+        "commands": [
+            "mkdir -p /etc/praktika /var/lib/praktika-log-shipper",
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper.service", service_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper.timer", timer_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper-flush.service", flush_unit
+            ),
+            "systemctl daemon-reload || true",
+        ],
     }
 
 
@@ -745,6 +765,7 @@ def build_awslinux_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_shipper_component("praktika-log-shipper"),
             *(components or []),
         ],
         prebuilt_venvs=list(prebuilt_venvs or []),
@@ -796,6 +817,7 @@ def build_ubuntu_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_shipper_component("praktika-log-shipper"),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
                 with_docker=with_docker,

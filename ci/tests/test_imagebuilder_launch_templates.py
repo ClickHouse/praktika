@@ -522,6 +522,7 @@ def test_ubuntu_image_builder_factory_uses_valid_component_names(monkeypatch):
         "praktika-controller-ubuntu-setup",
         "praktika-controller-ubuntu-runtime",
         "praktika-controller",
+        "praktika-log-shipper",
         "praktika-controller-ubuntu-image-test",
         "project-image-test",
         "silk-ci-arm64-image-praktika-runtime-0-1-2-venv",
