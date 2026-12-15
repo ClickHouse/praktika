@@ -103,6 +103,51 @@ image — flipping it does **not** require an AMI rebuild.
 See also the runner-instance boot-failure diagnostics in the repo root
 [`CLAUDE.md`](../CLAUDE.md).
 
+## Datalake log shipper (chDB → Parquet on S3)
+
+Alongside CloudWatch, instances can ship the same log files to the **artifact
+bucket as partitioned Parquet**, so logs are SQL-queryable with the same engine
+as the CI DB and **grep-able by `instance_id`** across the whole fleet at once
+(CloudWatch forces you into one per-instance stream at a time). This is the
+pluggable `LogSink` mechanism (`praktika.infrastructure.native.log_sink`): a
+small on-box shipper (`log_shipper`) tails the files since a persisted offset,
+parses them, writes Parquet with chDB, and uploads to
+`s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
+
+Like the system-log streamer it is **baked into every image** (the shipper +
+chDB live in the base venv; the `praktika-log-shipper.service`/`.timer` and a
+shutdown-flush unit are baked) and **tag-activated at boot** by the
+`praktika-configure-cloudwatch-agent` script via the `praktika_datalake_logs`
+instance tag. It ships `/var/log/praktika-controller.log` (+
+`/var/log/praktika-system.log`) and runs **alongside** the CloudWatch streams,
+not instead of them.
+
+### Turning it on for a pool
+
+Set `ext["datalake_logs"]` on the pool config (adds the `praktika_datalake_logs`
+tag and the `s3:PutObject` grant on `component-logs/`):
+
+```python
+RunnerPool(name="arm-small", ..., ext={"datalake_logs": True})
+OrchestratorPool(..., ext={"datalake_logs": True})
+```
+
+Changing which files/engine are shipped lives in the image recipe, so it needs
+an **AMI rebuild**; flipping the tag on/off does not.
+
+### Querying
+
+```sql
+-- everything a given instance logged
+SELECT ts, level, message FROM s3(
+  'https://<bucket>.s3.<region>.amazonaws.com/component-logs/**/*.parquet', 'Parquet')
+WHERE instance_id = 'i-0123…' ORDER BY ts;
+```
+
+`instance_id` is a column **and** in the S3 key path, so a key-prefix listing or
+a `WHERE instance_id=…` both work. Semantics are at-least-once (a crash between
+upload and offset-write re-ships a window); dedupe at query time if needed.
+
 ## Known limitations
 
 - **Growth / rotation.** `/var/log/praktika-system.log` (like
