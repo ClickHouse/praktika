@@ -1,0 +1,293 @@
+"""On-box component log shipper: tail -> parse -> Parquet -> datalake (S3).
+
+Runs as ``python3 -m praktika.infrastructure.native.log_shipper`` from the same
+praktika wheel the component already installs, driven by a systemd timer (see
+``LogSink._chdb_block``). Each invocation:
+
+  1. reads new bytes/records since a persisted per-source offset (files) or
+     journald cursor (units),
+  2. parses each record into a fixed row shape,
+  3. writes one Parquet object with the chosen ``--writer`` tool (chDB default),
+  4. uploads it to
+     ``s3://<bucket>/<prefix>/component=<c>/date=<d>/hour=<h>/<instance>-<ms>.parquet``,
+  5. persists the new offsets/cursors **only after** a successful upload.
+
+Semantics are at-least-once: a crash between upload and state-write re-ships a
+window, so duplicate rows are possible (dedupe at query time if needed). This is
+deliberate — it keeps the shipper trivial and is fine for logs. See the module
+docstring in ``log_sink.py`` for the other documented limitations.
+
+The Parquet row schema (all plain strings except ts; promote to
+``LowCardinality`` at query time on the datalake side):
+
+    ts DateTime64(3,'UTC'), component String, instance_id String,
+    source String, level String, message String, fields String
+
+``fields`` is the original record (raw line or journald JSON), so nothing the
+parser did not lift into a typed column is ever lost.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+
+# --- instance metadata -----------------------------------------------------
+
+def _imds_instance_id() -> str:
+    try:
+        token = urllib.request.urlopen(
+            urllib.request.Request(
+                "http://169.254.169.254/latest/api/token",
+                method="PUT",
+                headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+            ),
+            timeout=2,
+        ).read().decode()
+        return urllib.request.urlopen(
+            urllib.request.Request(
+                "http://169.254.169.254/latest/meta-data/instance-id",
+                headers={"X-aws-ec2-metadata-token": token},
+            ),
+            timeout=2,
+        ).read().decode().strip()
+    except Exception:
+        return "unknown"
+
+
+# --- state (offsets / cursors) ---------------------------------------------
+
+def _state_path(state_dir: str, source: str) -> str:
+    safe = "".join(c if c.isalnum() else "_" for c in source).strip("_")
+    return os.path.join(state_dir, f"{safe}.state")
+
+
+def _read_state(path: str) -> dict:
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _write_state(path: str, state: dict) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
+
+
+# --- parsing ---------------------------------------------------------------
+
+def _row(ts, source, level, message, raw):
+    return {
+        "ts": float(ts) if ts else time.time(),
+        "component": "",  # filled by caller
+        "instance_id": "",  # filled by caller
+        "source": source,
+        "level": str(level or ""),
+        "message": str(message or ""),
+        "fields": raw if isinstance(raw, str) else json.dumps(raw, default=str),
+    }
+
+
+def _parse_file_line(line: str, source: str):
+    line = line.rstrip("\n")
+    if not line:
+        return None
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return _row(None, source, "", line, line)
+    if not isinstance(obj, dict):
+        return _row(None, source, "", line, line)
+    # Caddy JSON: {"ts": <epoch float>, "level": "...", "msg": "...", ...}
+    ts = obj.get("ts") or obj.get("time") or obj.get("timestamp")
+    level = obj.get("level") or obj.get("lvl") or ""
+    msg = obj.get("msg") or obj.get("message") or ""
+    return _row(ts, source, level, msg, line)
+
+
+def _collect_file(path: str, state: dict):
+    """Return (rows, new_state) for new bytes in `path` since `state['offset']`.
+    Handles rotation (file shrank -> re-read from 0)."""
+    rows = []
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return rows, state
+    offset = int(state.get("offset", 0))
+    if offset > size:  # rotated/truncated
+        offset = 0
+    if offset == size:
+        return rows, {"offset": size}
+    with open(path, "r", errors="replace") as f:
+        f.seek(offset)
+        data = f.read()
+        new_offset = f.tell()
+    for line in data.splitlines():
+        r = _parse_file_line(line, path)
+        if r:
+            rows.append(r)
+    return rows, {"offset": new_offset}
+
+
+def _collect_unit(unit: str, state: dict):
+    """Return (rows, new_state) for new journald records of `unit` since the
+    stored cursor."""
+    rows = []
+    cmd = ["journalctl", "-u", unit, "-o", "json", "--no-pager", "--show-cursor"]
+    cursor = state.get("cursor")
+    if cursor:
+        cmd += ["--after-cursor", cursor]
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=30, check=False
+        ).stdout
+    except Exception:
+        return rows, state
+    new_cursor = cursor
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        # journalctl emits a trailing "-- cursor: <c> --" style line only with
+        # some versions; the JSON path carries __CURSOR on every record.
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if "__CURSOR" not in obj:
+            continue
+        new_cursor = obj.get("__CURSOR", new_cursor)
+        rt = obj.get("__REALTIME_TIMESTAMP")
+        ts = (int(rt) / 1_000_000) if rt else None
+        pri = obj.get("PRIORITY", "")
+        rows.append(_row(ts, f"journald:{unit}", pri, obj.get("MESSAGE", ""), obj))
+    new_state = {"cursor": new_cursor} if new_cursor else state
+    return rows, new_state
+
+
+# --- writers (pluggable runtime tool) --------------------------------------
+
+_PARQUET_SCHEMA = (
+    "ts Float64, component String, instance_id String, "
+    "source String, level String, message String, fields String"
+)
+
+
+def _write_parquet_chdb(rows, out_path: str) -> None:
+    import chdb  # installed on the box by LogSink._chdb_block
+
+    ndjson_path = out_path + ".ndjson"
+    with open(ndjson_path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    # Read the NDJSON (clickhouse-local, which chDB embeds, allows absolute
+    # paths in file()) and ask chDB for Parquet output, then write the bytes.
+    # This avoids relying on the INSERT INTO FUNCTION file() write path.
+    sql = (
+        "SELECT toDateTime64(ts, 3, 'UTC') AS ts, component, instance_id, "
+        "source, level, message, fields "
+        f"FROM file('{ndjson_path}', 'JSONEachRow', '{_PARQUET_SCHEMA}')"
+    )
+    try:
+        result = chdb.query(sql, "Parquet")
+        # chDB result objects expose their payload via bytes(); older builds
+        # via .bytes(). Handle both.
+        data = result.bytes() if hasattr(result, "bytes") else bytes(result)
+        with open(out_path, "wb") as f:
+            f.write(data)
+    finally:
+        try:
+            os.remove(ndjson_path)
+        except OSError:
+            pass
+
+
+# writer name -> implementation. The seam that lets the shipping tool swap
+# without touching the provisioning side (LogSink).
+_WRITERS = {"chdb": _write_parquet_chdb}
+
+
+# --- upload ----------------------------------------------------------------
+
+def _upload(out_path: str, bucket: str, key: str, region: str) -> None:
+    import boto3  # part of praktika[infrastructure]
+
+    kwargs = {"region_name": region} if region else {}
+    boto3.client("s3", **kwargs).upload_file(out_path, bucket, key)
+
+
+# --- main ------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="praktika component log shipper")
+    ap.add_argument("--component", required=True)
+    ap.add_argument("--bucket", required=True)
+    ap.add_argument("--prefix", default="component-logs")
+    ap.add_argument("--region", default="")
+    ap.add_argument("--writer", default="chdb", choices=sorted(_WRITERS))
+    ap.add_argument("--state-dir", required=True)
+    ap.add_argument("--file", dest="files", action="append", default=[])
+    ap.add_argument("--unit", dest="units", action="append", default=[])
+    args = ap.parse_args(argv)
+
+    os.makedirs(args.state_dir, exist_ok=True)
+    instance_id = _imds_instance_id()
+
+    # Collect new records per source, remembering the candidate next state so we
+    # only persist it after the upload lands (at-least-once).
+    rows = []
+    pending_state = {}  # state_path -> new_state
+    for path in args.files:
+        sp = _state_path(args.state_dir, path)
+        got, new_state = _collect_file(path, _read_state(sp))
+        rows.extend(got)
+        pending_state[sp] = new_state
+    for unit in args.units:
+        sp = _state_path(args.state_dir, f"unit:{unit}")
+        got, new_state = _collect_unit(unit, _read_state(sp))
+        rows.extend(got)
+        pending_state[sp] = new_state
+
+    if not rows:
+        # Nothing new: still persist advanced file offsets so a future rotation
+        # is handled from the right place.
+        for sp, st in pending_state.items():
+            _write_state(sp, st)
+        return 0
+
+    for r in rows:
+        r["component"] = args.component
+        r["instance_id"] = instance_id
+
+    ms = int(time.time() * 1000)
+    now = time.gmtime(ms / 1000)
+    key = (
+        f"{args.prefix.strip('/')}/component={args.component}/"
+        f"date={time.strftime('%Y-%m-%d', now)}/hour={time.strftime('%H', now)}/"
+        f"{instance_id}-{ms}.parquet"
+    )
+    out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
+    try:
+        _WRITERS[args.writer](rows, out_path)
+        _upload(out_path, args.bucket, key, args.region)
+    finally:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+
+    for sp, st in pending_state.items():
+        _write_state(sp, st)
+    print(f"shipped {len(rows)} rows -> s3://{args.bucket}/{key}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

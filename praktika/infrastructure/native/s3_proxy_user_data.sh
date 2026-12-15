@@ -215,27 +215,8 @@ systemctl enable --now caddy
 #     Caddy logs above. Tailnet-only -- serve never listens on the VPC ENI. ---
 tailscale serve --bg 8080
 
-# --- Ship the Caddy access log (the per-user /term audit trail) to CloudWatch via
-#     the instance role (CloudWatchAgentServerPolicy) ---
-dnf install -y amazon-cloudwatch-agent
-cat > /etc/praktika-cw-agent.json <<CWCFG
-{
-	"agent": { "region": "${REGION}" },
-	"logs": {
-		"logs_collected": {
-			"files": {
-				"collect_list": [
-					{
-						"file_path": "/var/log/caddy/access.log",
-						"log_group_name": "__CW_LOG_GROUP__",
-						"log_stream_name": "{instance_id}",
-						"retention_in_days": 90
-					}
-				]
-			}
-		}
-	}
-}
-CWCFG
-/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
-  -a fetch-config -m ec2 -c file:/etc/praktika-cw-agent.json -s
+# --- Ship the Caddy access log (the per-user /term audit trail) off the box via
+#     the component's LogSink (log_sink.py). The default backend parses it with
+#     chDB and writes Parquet to the datalake; the cloudwatch backend tails it
+#     with the CloudWatch agent instead. Rendered to "" when no sink is active. ---
+__LOG_SINK_BLOCK__
