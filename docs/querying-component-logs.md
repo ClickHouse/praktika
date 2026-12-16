@@ -56,6 +56,41 @@ Then every query is `clickhouse local -q "… FROM $LOGS …"`.
 > `…/component=praktika-pr-arm-2xsmall/date=2026-12-16/**/*.parquet` — see the last
 > section.
 
+## Web UI (`/play`) — browser SQL over clickhouse-local
+
+`clickhouse-local` can serve its HTTP interface, which includes the built-in
+**`/play`** query UI — so you get a browser SQL console over the datalake, no
+server install.
+
+```bash
+# export creds FIRST so the long-running server process inherits them
+eval "$(aws configure export-credentials --profile Box --format env)"
+
+# start clickhouse-local with the HTTP listener; keep this terminal open
+clickhouse local --listen_host 127.0.0.1 --http_port 8123 --path /tmp/chl
+```
+At the `:)` prompt, turn the listener on and leave the session running:
+```sql
+SYSTEM START LISTEN HTTP;
+```
+Then open **http://localhost:8123/play** in your browser.
+
+Because the server inherited your AWS env creds, queries in `/play` need **no
+inline keys** — just use `s3(url, 'Parquet')`. To keep queries short, make a view
+once (in the `:)` prompt or `/play`):
+```sql
+CREATE VIEW logs AS SELECT * FROM
+  s3('https://praktika-artifacts-eu-north-1.s3.eu-north-1.amazonaws.com/component-logs/**/*.parquet','Parquet');
+
+-- now in /play:
+SELECT component, count() FROM logs GROUP BY component ORDER BY 2 DESC;
+SELECT ts, message FROM logs WHERE instance_id = 'i-038cbbbde658b6673' ORDER BY ts;
+```
+Notes: SSO creds expire — when s3 queries start 403'ing, stop the server,
+re-run the `eval …export-credentials…`, and relaunch. The `--path` is required
+if you hit the data-dir lock (see below). For a persistent, multi-user setup use a
+real `clickhouse-server` instead (same `/play` at `:8123/play`).
+
 ## Queries
 
 ### Overview — how much each pool is logging
