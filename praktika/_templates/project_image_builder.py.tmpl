@@ -418,6 +418,39 @@ case "$(printf '%s' "${PRAKTIKA_SYSTEM_LOGS:-}" | tr '[:upper:]' '[:lower:]')" i
     systemctl disable --now praktika-system-logs || true
     ;;
 esac
+
+# The datalake log shipper (chDB -> Parquet on S3) is baked into every image but
+# stays off unless the pool opts in via the praktika_datalake_logs instance tag.
+# When on, it ships /var/log/praktika-controller.log (+ praktika-system.log) to the
+# artifact bucket under component-logs/, grep-able by instance_id, ALONGSIDE the
+# CloudWatch streams above. Needs chdb + the praktika framework in the base venv
+# (add "chdb" to the pool's PrebuiltVenv packages); off by default so a project
+# that has not opted in pays nothing. The units are baked by a separate component.
+PRAKTIKA_DATALAKE_LOGS=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_datalake_logs || true)
+case "$(printf '%s' "${PRAKTIKA_DATALAKE_LOGS:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on|enabled)
+    PRAKTIKA_ARTIFACT_BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
+    SHIPPER_PY=$(ls /opt/praktika/base-venvs/*/bin/python 2>/dev/null | head -1 || true)
+    if [ -n "$PRAKTIKA_ARTIFACT_BUCKET" ] && [ -n "$SHIPPER_PY" ]; then
+      mkdir -p /etc/praktika /var/lib/praktika-log-shipper
+      cat > /etc/praktika/log-shipper.env <<ENVEOF
+PRAKTIKA_SHIPPER_PYTHON=$SHIPPER_PY
+PRAKTIKA_LOG_SINK_BUCKET=$PRAKTIKA_ARTIFACT_BUCKET
+PRAKTIKA_LOG_SINK_COMPONENT=${PRAKTIKA_POOL:-runner}
+ENVEOF
+      systemctl enable --now praktika-log-shipper.timer || true
+      systemctl enable --now praktika-log-shipper-flush.service || true
+    else
+      echo "praktika_datalake_logs set but artifact bucket or base venv missing; shipper not started" >&2
+      systemctl disable --now praktika-log-shipper.timer || true
+      systemctl disable --now praktika-log-shipper-flush.service || true
+    fi
+    ;;
+  *)
+    systemctl disable --now praktika-log-shipper.timer || true
+    systemctl disable --now praktika-log-shipper-flush.service || true
+    ;;
+esac
 """
     )
     # Follow the journal for the reasons the controller process can die without
@@ -510,6 +543,92 @@ WantedBy=multi-user.target
         "platform": "Linux",
         "description": "Bake the Praktika controller service into the image",
         "commands": commands,
+    }
+
+
+def _praktika_log_shipper_component(name: str):
+    """Bake the datalake log-shipper systemd units (separate from the controller
+    component to stay under Image Builder's 16000-char-per-component limit).
+
+    Baked into every image but NOT enabled here; the controller component's
+    configure script activates them at boot when the praktika_datalake_logs
+    instance tag is set, writing /etc/praktika/log-shipper.env (interpreter,
+    bucket, component) that these units read. The shipper parses
+    /var/log/praktika-controller.log (+ system log) with chDB and writes Parquet to
+    the artifact bucket, grep-able by instance_id, alongside the CloudWatch streams.
+    Opting a pool in requires chdb + praktika in its base venv (add "chdb" to the
+    PrebuiltVenv packages) and ext["datalake_logs"]=True."""
+    # ExecStart goes through `/bin/sh -c` so the EnvironmentFile vars expand
+    # (systemd needs an absolute first token; the interpreter path is in a var).
+    cmd = (
+        '"$PRAKTIKA_SHIPPER_PYTHON" -m praktika.infrastructure.native.log_shipper '
+        '--component "$PRAKTIKA_LOG_SINK_COMPONENT" '
+        '--bucket "$PRAKTIKA_LOG_SINK_BUCKET" --prefix component-logs --writer chdb '
+        "--state-dir /var/lib/praktika-log-shipper "
+        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log"
+    )
+    service_unit = (
+        """[Unit]
+Description=Praktika datalake log shipper (chDB -> Parquet on S3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/sh -c '"""
+        + cmd
+        + """'
+"""
+    )
+    timer_unit = """[Unit]
+Description=Run the praktika datalake log shipper periodically
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+    # Final-window flush on shutdown/termination (ExecStop), so a self-terminating
+    # runner ships its last window — often the evidence of why it went away.
+    flush_unit = (
+        """[Unit]
+Description=Flush praktika logs to the datalake on shutdown
+Before=shutdown.target reboot.target halt.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/praktika/log-shipper.env
+ExecStart=/bin/true
+ExecStop=/bin/sh -c '"""
+        + cmd
+        + """'
+
+[Install]
+WantedBy=multi-user.target
+"""
+    )
+    return {
+        "name": name,
+        "platform": "Linux",
+        "description": "Bake the Praktika datalake log-shipper units into the image",
+        "commands": [
+            "mkdir -p /etc/praktika /var/lib/praktika-log-shipper",
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper.service", service_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper.timer", timer_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-shipper-flush.service", flush_unit
+            ),
+            "systemctl daemon-reload || true",
+        ],
     }
 
 
@@ -632,6 +751,7 @@ def build_awslinux_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_shipper_component("praktika-log-shipper"),
             *(components or []),
         ],
         prebuilt_venvs=list(prebuilt_venvs or []),
@@ -683,6 +803,7 @@ def build_ubuntu_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_shipper_component("praktika-log-shipper"),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
                 with_docker=with_docker,
