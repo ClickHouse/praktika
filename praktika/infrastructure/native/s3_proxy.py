@@ -106,8 +106,8 @@ class S3Proxy:
     # it is SQL-queryable with the same engine as the CI DB / PNA. Set
     # `log_backend="cloudwatch"` (or set `cloudwatch_log_group` directly) to keep
     # the durable CloudWatch audit trail instead. One of "", chdb_datalake,
-    # cloudwatch, s3_raw, none; "" => auto (cloudwatch iff cloudwatch_log_group is
-    # set, else chdb_datalake).
+    # cloudwatch, none; "" => auto (cloudwatch iff cloudwatch_log_group is set,
+    # else chdb_datalake).
     log_backend: str = ""
     # CloudWatch log group for the `cloudwatch` backend. Left empty with
     # log_backend="cloudwatch": CloudInfrastructure derives
