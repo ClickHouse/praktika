@@ -12,10 +12,14 @@ praktika wheel the component already installs, driven by a systemd timer (see
      ``s3://<bucket>/<prefix>/component=<c>/date=<d>/hour=<h>/<instance>-<ms>.parquet``,
   5. persists the new offsets/cursors **only after** a successful upload.
 
-Semantics are at-least-once: a crash between upload and state-write re-ships a
-window, so duplicate rows are possible (dedupe at query time if needed). This is
-deliberate — it keeps the shipper trivial and is fine for logs. See the module
-docstring in ``log_sink.py`` for the other documented limitations.
+Semantics are deliberately best-effort, which keeps the shipper trivial and is
+fine for operational logs (dedupe/accept-gaps at query time):
+  * duplicates — a crash between upload and offset-write re-ships a window;
+  * small gaps — the offset is a byte position, so if a file rotates between
+    ticks faster than one window, unread tail of the rotated file is skipped;
+    and a line still being written at EOF is read as a truncated fragment.
+These are accepted; closing them would mean inode-tracking + newline-boundary
+bookkeeping not worth it for logs. See ``log_sink.py`` for the other limitations.
 
 The Parquet row schema (all plain strings except ts; promote to
 ``LowCardinality`` at query time on the datalake side):
@@ -106,8 +110,15 @@ def _write_state(path: str, state: dict) -> None:
 # --- parsing ---------------------------------------------------------------
 
 def _row(ts, source, level, message, raw):
+    # ts is an epoch number for our sources (Caddy `ts`, journald micros); a
+    # missing or non-numeric value falls back to ingestion time rather than
+    # aborting the batch (which would wedge the shipper on that record forever).
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        ts = time.time()
     return {
-        "ts": float(ts) if ts else time.time(),
+        "ts": ts,
         "component": "",  # filled by caller
         "instance_id": "",  # filled by caller
         "source": source,
@@ -128,7 +139,7 @@ def _parse_file_line(line: str, source: str):
     if not isinstance(obj, dict):
         return _row(None, source, "", line, line)
     # Caddy JSON: {"ts": <epoch float>, "level": "...", "msg": "...", ...}
-    ts = obj.get("ts") or obj.get("time") or obj.get("timestamp")
+    ts = obj.get("ts")
     level = obj.get("level") or obj.get("lvl") or ""
     msg = obj.get("msg") or obj.get("message") or ""
     return _row(ts, source, level, msg, line)

@@ -439,18 +439,13 @@ PRAKTIKA_LOG_SINK_BUCKET=$PRAKTIKA_ARTIFACT_BUCKET
 PRAKTIKA_LOG_SINK_COMPONENT=${PRAKTIKA_POOL:-runner}
 ENVEOF
       systemctl enable --now praktika-log-shipper.timer || true
-      # Best-effort final flush on shutdown (ExecStop), same proven pattern as the
-      # proxy's Route53/tailscale cleanup units: runs while the network is still up.
-      systemctl enable --now praktika-log-shipper-flush.service || true
     else
       echo "praktika_datalake_logs set but artifact bucket or base venv missing; shipper not started" >&2
       systemctl disable --now praktika-log-shipper.timer || true
-      systemctl disable --now praktika-log-shipper-flush.service || true
     fi
     ;;
   *)
     systemctl disable --now praktika-log-shipper.timer || true
-    systemctl disable --now praktika-log-shipper-flush.service || true
     ;;
 esac
 """
@@ -597,28 +592,10 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 """
-    # Final-window flush on shutdown/termination. Same ExecStop-on-shutdown pattern
-    # as the proxy's Route53/tailscale cleanup units, which also make network calls
-    # at stop time; runners self-terminate at idle, so this ships the last window
-    # (often the evidence of why the box went away) that the 60s timer would miss.
-    flush_unit = (
-        """[Unit]
-Description=Flush praktika logs to the datalake on shutdown
-Before=shutdown.target reboot.target halt.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-EnvironmentFile=/etc/praktika/log-shipper.env
-ExecStart=/bin/true
-ExecStop=/bin/sh -c '"""
-        + cmd
-        + """'
-
-[Install]
-WantedBy=multi-user.target
-"""
-    )
+    # No shutdown-flush unit: a reliable final flush before network teardown on a
+    # self-terminating runner is more moving parts than it is worth, so the last
+    # (<= flush interval) window may be lost on termination — a documented
+    # best-effort limitation (see log_shipper.py), not worked around here.
     return {
         "name": name,
         "platform": "Linux",
@@ -630,9 +607,6 @@ WantedBy=multi-user.target
             ),
             _write_file_from_base64(
                 "/etc/systemd/system/praktika-log-shipper.timer", timer_unit
-            ),
-            _write_file_from_base64(
-                "/etc/systemd/system/praktika-log-shipper-flush.service", flush_unit
             ),
             "systemctl daemon-reload || true",
         ],
@@ -660,7 +634,6 @@ def _image_test_component(
         # Datalake log shipper: baked, tag-activated at boot (not enabled here).
         "systemctl cat praktika-log-shipper.timer",
         "systemctl cat praktika-log-shipper.service",
-        "systemctl cat praktika-log-shipper-flush.service",
         # Any baked base venv must carry both the shipper module and chdb, or the
         # tag-activated shipper would fail on-box. No-op when no base venv is baked.
         """sh -c 'for PY in /opt/praktika/base-venvs/*/bin/python; do [ -x "$PY" ] && "$PY" -c "import chdb, praktika.infrastructure.native.log_shipper"; done'""",

@@ -484,8 +484,7 @@ _s3_proxy = Components.S3Proxy(
     tailscale_oauth_client_id_ssm="/praktika/tailscale/oauth-client-id",
     tailscale_oauth_client_secret_ssm="/praktika/tailscale/oauth-client-secret",
     # Signer + live-debug wrapper run from this wheel (installed at boot).
-    # TEST-ONLY (do not commit): branch wheel for the LogSink deploy test.
-    praktika_wheel="https://praktika-artifacts-eu-north-1.s3.amazonaws.com/packages/test-logsink/praktika-0.0.0-py3-none-any.whl",
+    praktika_wheel=_PRAKTIKA_HEAD_WHL,
     # proxied_buckets defaults to every project Storage bucket.
 )
 

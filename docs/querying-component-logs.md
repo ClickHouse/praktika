@@ -190,8 +190,9 @@ FROM file('logs/**/*.parquet', 'Parquet') ORDER BY ts LIMIT 50"
 - **`ts` is flush time for runner logs.** The precise event time + level are embedded
   in `message` (`2026-… [i-…] INFO …`); that's why the error query matches `message`
   too. Proxy logs are JSON, so their `ts`/`level` are exact.
-- **At-least-once.** A crash between upload and offset-write can re-ship a window, so
-  duplicate rows are possible — `DISTINCT`/`GROUP BY` at query time if it matters.
+- **Best-effort.** A retry can re-ship a window (duplicate rows), and the byte-offset
+  cursor can drop a little around log rotation or a terminating instance's last window —
+  `DISTINCT`/`GROUP BY` and accept small gaps at query time.
 - Same `s3(...)`/SQL works identically in **chDB** (`chdb.query(...)`) and the
   ClickHouse server — only the invocation differs.
 ```

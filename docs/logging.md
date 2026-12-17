@@ -115,12 +115,13 @@ parses them, writes Parquet with chDB, and uploads to
 `s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
 
 Like the system-log streamer it is **baked into every image** (the shipper +
-chDB live in the base venv; the `praktika-log-shipper.service`/`.timer` and a
-shutdown-flush unit are baked) and **tag-activated at boot** by the
+chDB live in the base venv; the `praktika-log-shipper.service`/`.timer` are
+baked) and **tag-activated at boot** by the
 `praktika-configure-cloudwatch-agent` script via the `praktika_datalake_logs`
 instance tag. It ships `/var/log/praktika-controller.log` (+
 `/var/log/praktika-system.log`) and runs **alongside** the CloudWatch streams,
-not instead of them.
+not instead of them. Objects expire with the bucket's `retention_days`
+(`component-logs/` is in `RETENTION_PREFIXES`).
 
 ### Turning it on for a pool
 
@@ -145,8 +146,17 @@ WHERE instance_id = 'i-0123…' ORDER BY ts;
 ```
 
 `instance_id` is a column **and** in the S3 key path, so a key-prefix listing or
-a `WHERE instance_id=…` both work. Semantics are at-least-once (a crash between
-upload and offset-write re-ships a window); dedupe at query time if needed.
+a `WHERE instance_id=…` both work. Shipping is **best-effort** (fine for
+operational logs): a retry can re-ship a window (duplicates), and the byte-offset
+cursor can drop a small amount around log rotation or a terminating instance's
+last (≤ flush-interval) window. Accept/dedupe at query time.
+
+The destination is the project **artifact bucket**. For the praktika project that
+bucket is public-read, so these logs (incl. the proxy's `/term` audit records)
+are world-retrievable *by exact key* — there is no public `ListBucket` and keys
+embed the non-public instance-id + a millisecond stamp, so they are not
+enumerable or guessable. This is an **accepted** exposure for non-sensitive CI
+logs; point `datalake_bucket` at a private bucket if a project needs it closed.
 
 ## Known limitations
 

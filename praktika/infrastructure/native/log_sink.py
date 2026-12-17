@@ -30,14 +30,19 @@ Backends:
   * ``none`` — ship nothing.
 
 Known limitations (documented rather than coded around):
-  * The datalake shipper is at-least-once (per-source offset/cursor): a crash
-    mid-upload re-ships a window, so duplicate lines are possible — dedupe at
-    query time if it ever matters. Logs tolerate this; it buys a trivial shipper.
+  * The datalake shipper is best-effort (per-source byte offset): a retry re-ships
+    a window (duplicates), and the offset can drop a little around log rotation or
+    a terminating instance's last (<= flush) window. Fine for logs — dedupe/accept
+    gaps at query time; closing these would need inode + shutdown-flush machinery.
   * One Parquet object per source per flush => small-file growth. Fine for glob
     reads for months; raise ``flush_interval_sec`` or add a compaction timer
     later if the object count becomes a problem.
   * The ``cloudwatch`` backend tails ``files`` only (what the proxies emit);
     ``journald_units`` is supported by ``chdb_datalake``/``s3_raw`` only.
+  * The datalake lands in the project artifact bucket, which may be public-read;
+    the grant is scoped to each component's own ``component=<c>/`` prefix, and
+    keys are unguessable, but logs are world-retrievable by exact key there. Point
+    ``datalake_bucket`` at a private bucket if a project needs them closed.
 """
 
 from dataclasses import dataclass, field
@@ -60,12 +65,15 @@ def _sh_single_quote(value: str) -> str:
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
 
-def _datalake_write_arns(bucket: str, prefix: str) -> List[str]:
+def _datalake_write_arns(bucket: str, prefix: str, component: str) -> List[str]:
     bucket = (bucket or "").strip()
     if not bucket:
         return []
-    prefix = (prefix or "").strip("/")
-    key_glob = f"{prefix}/*" if prefix else "*"
+    # Scope the grant to this component's own partition
+    # (component-logs/component=<c>/*), so an untrusted pool can only write its
+    # own namespace — not forge records under another component/trust tier.
+    segs = [s for s in [(prefix or "").strip("/"), f"component={component}" if component else ""] if s]
+    key_glob = "/".join(segs + ["*"])
     return [f"arn:aws:s3:::{bucket}/{key_glob}"]
 
 
@@ -157,7 +165,9 @@ class LogSink:
 
     def iam_statements(self) -> List[dict]:
         if self.backend in (CHDB_DATALAKE, S3_RAW):
-            arns = _datalake_write_arns(self.datalake_bucket, self.datalake_prefix)
+            arns = _datalake_write_arns(
+                self.datalake_bucket, self.datalake_prefix, self.component
+            )
             if arns:
                 return [
                     {
