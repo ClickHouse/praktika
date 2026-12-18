@@ -291,19 +291,23 @@ class OrchestratorPool:
             f"arn:aws:s3:::{bucket}/external-pr-approvals/*",
         ]
 
-        # Datalake log shipping (opt-in via ext["log_export"]): grant
-        # s3:PutObject on the artifact bucket's component-logs/ prefix so the baked
-        # shipper can write the orchestrator log to the datalake, grep-able by
-        # instance_id. Appended via extra_iam_statements (spliced below).
-        if self.ext.get("log_export") and artifact_bucket:
-            from .log_export import S3_PARQUET, LogExport
+        # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+        # "cidb"): add the destination's IAM via LogExport, appended through
+        # extra_iam_statements (spliced below).
+        if self.ext.get("log_export"):
+            from .log_export import CIDB, S3_PARQUET, LogExport
 
+            dest = CIDB if self.ext.get("log_export") == "cidb" else S3_PARQUET
+            cidb_secret = (
+                getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+            ).strip()
             extra_iam_statements = list(extra_iam_statements) + LogExport(
-                destination=S3_PARQUET,
+                destination=dest,
                 deploy_mode="baked",
                 component=self.name,
                 files=["/var/log/praktika-controller.log"],
-                s3_bucket=artifact_bucket.split("/")[0],
+                s3_bucket=artifact_bucket.split("/")[0] if artifact_bucket else "",
+                cidb_secret=cidb_secret,
             ).iam_statements()
 
         self.ec2_role = IAMRole.Config(
@@ -432,10 +436,17 @@ class OrchestratorPool:
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
         if self.ext.get("log_export"):
-            # Activates the baked praktika-log-exporter at boot: ships the
-            # orchestrator log to the artifact bucket as Parquet, grep-able by
-            # instance_id, alongside the CloudWatch streams.
-            runtime_tags["praktika_log_export"] = "1"
+            # Activates the baked praktika-log-exporter at boot. The tag value is
+            # the destination: "s3_parquet" (artifact-bucket Parquet, default) or
+            # "cidb" (insert into the CIDB ClickHouse next to `checks`).
+            dest = "cidb" if self.ext.get("log_export") == "cidb" else "s3_parquet"
+            runtime_tags["praktika_log_export"] = dest
+            if dest == "cidb":
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the

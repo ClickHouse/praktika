@@ -256,18 +256,69 @@ def _upload(out_path: str, bucket: str, key: str, region: str) -> None:
     boto3.client("s3", **kwargs).upload_file(out_path, bucket, key)
 
 
+def _insert_cidb(rows, secret_name, database, table, region) -> None:
+    """Insert rows into the CIDB ClickHouse cluster over its HTTP interface,
+    mirroring praktika.cidb.CIDB.insert_rows (which this box can't import —
+    stdlib only here). The connection blob lives in SSM: {"url": "http://ip:8123",
+    "user": .., "password": ..}; null user/password => no auth header (the server
+    gates by VPC-CIDR network ACL)."""
+    import urllib.parse
+    import urllib.request
+
+    import boto3
+
+    kwargs = {"region_name": region} if region else {}
+    blob = boto3.client("ssm", **kwargs).get_parameter(
+        Name=secret_name, WithDecryption=True
+    )["Parameter"]["Value"]
+    conn = json.loads(blob)
+
+    lines = []
+    for r in rows:
+        rr = dict(r)
+        # DateTime64(3, 'UTC') from a "YYYY-MM-DD HH:MM:SS.mmm" string (best_effort).
+        t = r["ts"]
+        rr["ts"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t)) + (
+            ".%03d" % int((t % 1) * 1000)
+        )
+        lines.append(json.dumps(rr))
+
+    params = {
+        "database": database,
+        "query": f"INSERT INTO {table} FORMAT JSONEachRow",
+        "date_time_input_format": "best_effort",
+    }
+    req = urllib.request.Request(
+        conn["url"] + "?" + urllib.parse.urlencode(params),
+        data="\n".join(lines).encode("utf-8"),
+        method="POST",
+    )
+    if conn.get("user"):
+        req.add_header("X-ClickHouse-User", conn["user"])
+    if conn.get("password"):
+        req.add_header("X-ClickHouse-Key", conn["password"])
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        resp.read()
+
+
 # --- main ------------------------------------------------------------------
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="praktika component log shipper")
+    ap = argparse.ArgumentParser(description="praktika component log exporter")
     ap.add_argument("--component", required=True)
-    ap.add_argument("--bucket", required=True)
-    ap.add_argument("--prefix", default="component-logs")
-    ap.add_argument("--region", default="")
-    ap.add_argument("--writer", default="chdb", choices=sorted(_WRITERS))
+    ap.add_argument("--destination", default="s3_parquet", choices=["s3_parquet", "cidb"])
     ap.add_argument("--state-dir", required=True)
+    ap.add_argument("--region", default="")
     ap.add_argument("--file", dest="files", action="append", default=[])
     ap.add_argument("--unit", dest="units", action="append", default=[])
+    # s3_parquet destination
+    ap.add_argument("--bucket", default="")
+    ap.add_argument("--prefix", default="component-logs")
+    ap.add_argument("--writer", default="chdb", choices=sorted(_WRITERS))
+    # cidb destination
+    ap.add_argument("--cidb-secret", default="")  # SSM param with the connection blob
+    ap.add_argument("--cidb-database", default="default")
+    ap.add_argument("--cidb-table", default="component_logs")
     args = ap.parse_args(argv)
 
     os.makedirs(args.state_dir, exist_ok=True)
@@ -300,26 +351,32 @@ def main(argv=None) -> int:
         r["component"] = args.component
         r["instance_id"] = instance_id
 
-    ms = int(time.time() * 1000)
-    now = time.gmtime(ms / 1000)
-    key = (
-        f"{args.prefix.strip('/')}/component={args.component}/"
-        f"date={time.strftime('%Y-%m-%d', now)}/hour={time.strftime('%H', now)}/"
-        f"{instance_id}-{ms}.parquet"
-    )
-    out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
-    try:
-        _WRITERS[args.writer](rows, out_path)
-        _upload(out_path, args.bucket, key, region)
-    finally:
+    if args.destination == "cidb":
+        _insert_cidb(rows, args.cidb_secret, args.cidb_database, args.cidb_table, region)
+        dest = f"cidb:{args.cidb_database}.{args.cidb_table}"
+    else:
+        ms = int(time.time() * 1000)
+        now = time.gmtime(ms / 1000)
+        key = (
+            f"{args.prefix.strip('/')}/component={args.component}/"
+            f"date={time.strftime('%Y-%m-%d', now)}/hour={time.strftime('%H', now)}/"
+            f"{instance_id}-{ms}.parquet"
+        )
+        out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
         try:
-            os.remove(out_path)
-        except OSError:
-            pass
+            _WRITERS[args.writer](rows, out_path)
+            _upload(out_path, args.bucket, key, region)
+        finally:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        dest = f"s3://{args.bucket}/{key}"
 
+    # Persist offsets only after the write lands (at-least-once).
     for sp, st in pending_state.items():
         _write_state(sp, st)
-    print(f"shipped {len(rows)} rows -> s3://{args.bucket}/{key}", file=sys.stderr)
+    print(f"exported {len(rows)} rows -> {dest}", file=sys.stderr)
     return 0
 
 

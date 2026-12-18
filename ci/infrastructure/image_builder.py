@@ -419,33 +419,54 @@ case "$(printf '%s' "${PRAKTIKA_SYSTEM_LOGS:-}" | tr '[:upper:]' '[:lower:]')" i
     ;;
 esac
 
-# The datalake log shipper (chDB -> Parquet on S3) is baked into every image but
-# stays off unless the pool opts in via the praktika_log_export instance tag.
-# When on, it ships /var/log/praktika-controller.log (+ praktika-system.log) to the
-# artifact bucket under component-logs/, grep-able by instance_id, ALONGSIDE the
-# CloudWatch streams above (transition: both run). The dedicated exporter venv
-# (chdb + the standalone module) and the systemd units are baked; here we only
-# resolve the per-instance config (bucket, pool) and flip the units on.
-PRAKTIKA_DATALAKE_LOGS=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export || true)
-case "$(printf '%s' "${PRAKTIKA_DATALAKE_LOGS:-}" | tr '[:upper:]' '[:lower:]')" in
-  1|true|yes|on|enabled)
-    PRAKTIKA_ARTIFACT_BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
-    if [ -n "$PRAKTIKA_ARTIFACT_BUCKET" ] && [ -x /opt/praktika/log-exporter/venv/bin/python ]; then
-      mkdir -p /etc/praktika /var/lib/praktika-log-exporter
-      cat > /etc/praktika/log-exporter.env <<ENVEOF
-PRAKTIKA_LOG_EXPORT_BUCKET=$PRAKTIKA_ARTIFACT_BUCKET
+# The component log exporter is baked into every image but stays off unless the
+# pool opts in via the praktika_log_export instance tag, whose value is the
+# destination: "s3_parquet" (artifact-bucket Parquet under component-logs/,
+# default) or "cidb" (insert into the CIDB ClickHouse next to `checks`). It
+# exports /var/log/praktika-controller.log (+ praktika-system.log), grep-able by
+# instance_id, ALONGSIDE the CloudWatch streams. The dedicated exporter venv + the
+# systemd units are baked; here we only resolve the per-instance config and flip
+# the units on.
+PRAKTIKA_LOG_EXPORT=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export || true)
+PRAKTIKA_LOG_EXPORT=$(printf '%s' "${PRAKTIKA_LOG_EXPORT:-}" | tr '[:upper:]' '[:lower:]')
+case "$PRAKTIKA_LOG_EXPORT" in 1|true|yes|on|enabled) PRAKTIKA_LOG_EXPORT=s3_parquet ;; esac
+EXPORT_ENABLED=0
+if [ -x /opt/praktika/log-exporter/venv/bin/python ]; then
+  case "$PRAKTIKA_LOG_EXPORT" in
+    s3_parquet)
+      BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
+      if [ -n "$BUCKET" ]; then
+        mkdir -p /etc/praktika /var/lib/praktika-log-exporter
+        cat > /etc/praktika/log-exporter.env <<ENVEOF
+PRAKTIKA_LOG_EXPORT_DESTINATION=s3_parquet
+PRAKTIKA_LOG_EXPORT_BUCKET=$BUCKET
+PRAKTIKA_LOG_EXPORT_CIDB_SECRET=
 PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
 ENVEOF
-      systemctl enable --now praktika-log-exporter.timer || true
-    else
-      echo "praktika_log_export set but artifact bucket or exporter venv missing; shipper not started" >&2
-      systemctl disable --now praktika-log-exporter.timer || true
-    fi
-    ;;
-  *)
-    systemctl disable --now praktika-log-exporter.timer || true
-    ;;
-esac
+        EXPORT_ENABLED=1
+      fi
+      ;;
+    cidb)
+      SECRET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export_cidb_secret || true)
+      if [ -n "$SECRET" ]; then
+        mkdir -p /etc/praktika /var/lib/praktika-log-exporter
+        cat > /etc/praktika/log-exporter.env <<ENVEOF
+PRAKTIKA_LOG_EXPORT_DESTINATION=cidb
+PRAKTIKA_LOG_EXPORT_BUCKET=
+PRAKTIKA_LOG_EXPORT_CIDB_SECRET=$SECRET
+PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
+ENVEOF
+        EXPORT_ENABLED=1
+      fi
+      ;;
+  esac
+fi
+if [ "$EXPORT_ENABLED" = 1 ]; then
+  systemctl enable --now praktika-log-exporter.timer || true
+else
+  [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && echo "praktika_log_export=$PRAKTIKA_LOG_EXPORT set but config or exporter venv missing; exporter not started" >&2
+  systemctl disable --now praktika-log-exporter.timer || true
+fi
 """
     )
     # Follow the journal for the reasons the controller process can die without
@@ -584,19 +605,26 @@ def _praktika_log_exporter_component(name: str):
     set, writing /etc/praktika/log-exporter.env (bucket, component). The exporter
     parses /var/log/praktika-controller.log (+ system log) with chDB and writes
     Parquet to the artifact bucket, grep-able by instance_id, alongside CloudWatch."""
-    # Interpreter + module are fixed baked paths, so ExecStart needs no shell
-    # wrapper; systemd expands the ${...} bucket/component from the EnvironmentFile.
+    # The destination (s3_parquet | cidb) + its config come from the
+    # EnvironmentFile the configure script writes at boot. ExecStart goes through
+    # `/bin/sh -c` with $$-escaped vars (systemd passes them literally; the shell
+    # expands from the env), so empty args (e.g. bucket in cidb mode) stay empty.
     exec_start = (
+        "/bin/sh -c '"
         "/opt/praktika/log-exporter/venv/bin/python "
         "/opt/praktika/log-exporter/log_exporter.py "
-        "--component ${PRAKTIKA_LOG_EXPORT_COMPONENT} "
-        "--bucket ${PRAKTIKA_LOG_EXPORT_BUCKET} --prefix component-logs --writer chdb "
+        '--destination "$$PRAKTIKA_LOG_EXPORT_DESTINATION" '
+        '--component "$$PRAKTIKA_LOG_EXPORT_COMPONENT" '
+        '--bucket "$$PRAKTIKA_LOG_EXPORT_BUCKET" '
+        '--cidb-secret "$$PRAKTIKA_LOG_EXPORT_CIDB_SECRET" '
+        "--cidb-database default --cidb-table component_logs "
+        "--prefix component-logs --writer chdb "
         "--state-dir /var/lib/praktika-log-exporter "
-        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log"
+        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log'"
     )
     service_unit = (
         "[Unit]\n"
-        "Description=Praktika datalake log shipper (chDB -> Parquet on S3)\n"
+        "Description=Praktika component log exporter (S3 Parquet / CIDB)\n"
         "After=network-online.target\n"
         "Wants=network-online.target\n\n"
         "[Service]\n"

@@ -589,29 +589,32 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
-            # Datalake log shipping (opt-in via ext["log_export"]): grant
-            # s3:PutObject on the artifact bucket's component-logs/ prefix so the
-            # baked shipper can write Parquet. Reuses LogExport so the grant matches
-            # the proxy's exactly. The on-box unit is baked into the AMI and
+            # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+            # "cidb"): add the destination's IAM via LogExport so it matches the
+            # proxy's exactly. The on-box unit is baked into the AMI and
             # tag-activated; this only adds the IAM.
             if self.ext.get("log_export"):
-                from .log_export import S3_PARQUET, LogExport
+                from .log_export import CIDB, S3_PARQUET, LogExport
 
+                dest = CIDB if self.ext.get("log_export") == "cidb" else S3_PARQUET
                 s3_bucket = (
                     (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "")
                     .strip()
                     .split("/")[0]
                 )
-                if s3_bucket:
-                    runner_statements.extend(
-                        LogExport(
-                            destination=S3_PARQUET,
-                            deploy_mode="baked",
-                            component=self.name,
-                            files=["/var/log/praktika-controller.log"],
-                            s3_bucket=s3_bucket,
-                        ).iam_statements()
-                    )
+                cidb_secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                runner_statements.extend(
+                    LogExport(
+                        destination=dest,
+                        deploy_mode="baked",
+                        component=self.name,
+                        files=["/var/log/praktika-controller.log"],
+                        s3_bucket=s3_bucket,
+                        cidb_secret=cidb_secret,
+                    ).iam_statements()
+                )
             self.ec2_role = IAMRole.Config(
                 name=f"{self.name}-role",
                 trust_service="ec2.amazonaws.com",
@@ -657,11 +660,19 @@ class RunnerPool:
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
         if self.ext.get("log_export"):
-            # Activates the baked praktika-log-exporter at boot: ships the
-            # controller (+system) logs to the artifact bucket as Parquet,
-            # grep-able by instance_id, alongside the CloudWatch streams. The
-            # shipper reads this bucket from the praktika_artifact_bucket tag above.
-            runtime_tags["praktika_log_export"] = "1"
+            # Activates the baked praktika-log-exporter at boot, exporting the
+            # controller (+system) logs grep-able by instance_id, alongside the
+            # CloudWatch streams. The tag value is the destination: "s3_parquet"
+            # (artifact-bucket Parquet, default) or "cidb" (insert into the CIDB
+            # ClickHouse next to `checks`).
+            dest = "cidb" if self.ext.get("log_export") == "cidb" else "s3_parquet"
+            runtime_tags["praktika_log_export"] = dest
+            if dest == "cidb":
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the

@@ -126,16 +126,22 @@ not instead of them. Objects expire with the bucket's `retention_days`
 
 ### Turning it on for a pool
 
-Set `ext["log_export"]` on the pool config (adds the `praktika_log_export`
-tag and the `s3:PutObject` grant on `component-logs/`):
+Set `ext["log_export"]` on the pool config. The value picks the **destination**:
 
 ```python
-RunnerPool(name="arm-small", ..., ext={"log_export": True})
-OrchestratorPool(..., ext={"log_export": True})
+RunnerPool(name="arm-small", ..., ext={"log_export": True})     # "s3_parquet" (default)
+RunnerPool(name="arm-small", ..., ext={"log_export": "cidb"})   # insert into the CIDB ClickHouse
 ```
 
-Changing which files/engine are shipped lives in the image recipe, so it needs
-an **AMI rebuild**; flipping the tag on/off does not.
+- `True` / `"s3_parquet"` — Parquet to the artifact bucket (`s3:PutObject` on
+  `component-logs/`), queried per [`querying-component-logs.md`](querying-component-logs.md).
+- `"cidb"` — HTTP-insert into the CIDB cluster's `component_logs` table (next to
+  `checks`), using the `SECRET_CI_DB_CONNECTION` secret runners already hold. Query
+  it in the CIDB ClickHouse: `SELECT … FROM component_logs WHERE instance_id=…`.
+  The table is in `cidb_schema.sql` (applied on the CIDB cluster's next boot).
+
+Changing the destination/files lives in the image recipe + instance tags, so it
+needs an **AMI rebuild**; the exporter unit itself is baked once.
 
 ### Querying
 

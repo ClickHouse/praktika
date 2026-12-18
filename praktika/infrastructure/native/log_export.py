@@ -50,9 +50,17 @@ from typing import List
 # config can set `destination="cloudwatch"` without importing this module.
 S3_PARQUET = "s3_parquet"
 CLOUDWATCH = "cloudwatch"
+CIDB = "cidb"
 NONE = "none"
 
-_DESTINATIONS = (S3_PARQUET, CLOUDWATCH, NONE)
+_DESTINATIONS = (S3_PARQUET, CLOUDWATCH, CIDB, NONE)
+
+
+def _ssm_parameter_arn(name: str) -> str:
+    value = (name or "").strip()
+    if value.startswith("arn:"):
+        return value
+    return f"arn:aws:ssm:*:*:parameter/{value.lstrip('/')}"
 
 _CLOUDWATCH_AGENT_POLICY = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 
@@ -113,6 +121,16 @@ class LogExport:
     cloudwatch_log_group: str = ""
     retention_in_days: int = 90
 
+    # --- cidb destination ---
+    # SSM parameter name holding the CIDB ClickHouse connection blob
+    # ({"url": "http://ip:8123", "user": .., "password": ..}); the exporter reads
+    # it and HTTP-inserts JSONEachRow rows into cidb_table. Logs land next to the
+    # `checks` table in the same ClickHouse. Runners already have this secret
+    # granted + SG access to the cluster.
+    cidb_secret: str = ""
+    cidb_database: str = "default"
+    cidb_table: str = "component_logs"
+
     def validate(self) -> None:
         if self.destination not in _DESTINATIONS:
             raise ValueError(
@@ -135,6 +153,8 @@ class LogExport:
             raise ValueError("LogExport.cloudwatch destination needs cloudwatch_log_group")
         if self.destination == S3_PARQUET and not self.s3_bucket:
             raise ValueError("LogExport.s3_parquet destination needs s3_bucket")
+        if self.destination == CIDB and not self.cidb_secret:
+            raise ValueError("LogExport.cidb destination needs cidb_secret")
 
     def is_active(self) -> bool:
         return self.destination not in ("", NONE)
@@ -149,6 +169,8 @@ class LogExport:
             return bool(self.cloudwatch_log_group)
         if self.destination == S3_PARQUET:
             return bool(self.s3_bucket)
+        if self.destination == CIDB:
+            return bool(self.cidb_secret)
         return True
 
     # --- what the component asks for ---------------------------------------
@@ -172,6 +194,15 @@ class LogExport:
                         "Resource": arns,
                     }
                 ]
+        if self.destination == CIDB and self.cidb_secret:
+            return [
+                {
+                    "Sid": "ExportComponentLogsCIDBSecret",
+                    "Effect": "Allow",
+                    "Action": ["ssm:GetParameter"],
+                    "Resource": [_ssm_parameter_arn(self.cidb_secret)],
+                }
+            ]
         return []
 
     def user_data_block(self, python_bin: str = "/usr/bin/python3", region_var: str = "$REGION") -> str:
@@ -189,6 +220,8 @@ class LogExport:
             return self._cloudwatch_block(region_var)
         if self.destination == S3_PARQUET:
             return self._chdb_block(python_bin, region_var)
+        if self.destination == CIDB:
+            return self._cidb_block(python_bin, region_var)
         return ""
 
     # --- destination renderers --------------------------------------------------
@@ -272,6 +305,51 @@ class LogExport:
             "cat > /etc/systemd/system/praktika-log-exporter.timer <<UNIT\n"
             "[Unit]\n"
             f"Description=run praktika log shipper every {n}s\n"
+            "[Timer]\n"
+            f"OnBootSec={n}s\n"
+            f"OnUnitActiveSec={n}s\n"
+            "AccuracySec=5s\n"
+            "[Install]\n"
+            "WantedBy=timers.target\n"
+            "UNIT\n"
+            "systemctl daemon-reload\n"
+            "systemctl enable --now praktika-log-exporter.timer\n"
+        )
+
+    def _cidb_block(self, python_bin: str, region_var: str) -> str:
+        # Insert into the CIDB ClickHouse cluster over HTTP (no chDB needed; the
+        # exporter uses urllib + boto3 from the installed wheel).
+        region_arg = (
+            f"--region {_sh_single_quote(self.s3_region)} " if self.s3_region else ""
+        )
+        n = int(self.flush_interval_sec)
+        exec_start = (
+            f"{python_bin} -m praktika.infrastructure.native.log_exporter "
+            f"--component {_sh_single_quote(self.component)} "
+            "--destination cidb "
+            f"--cidb-secret {_sh_single_quote(self.cidb_secret)} "
+            f"--cidb-database {_sh_single_quote(self.cidb_database)} "
+            f"--cidb-table {_sh_single_quote(self.cidb_table)} "
+            f"{region_arg}"
+            "--state-dir /var/lib/praktika-log-exporter "
+            f"{self._shipper_source_args()}"
+        )
+        return (
+            "# --- Component log export: insert into the CIDB ClickHouse cluster ---\n"
+            "install -d /var/lib/praktika-log-exporter\n"
+            "cat > /etc/systemd/system/praktika-log-exporter.service <<UNIT\n"
+            "[Unit]\n"
+            "Description=praktika component log exporter (-> CIDB ClickHouse)\n"
+            "After=network-online.target\n"
+            "Wants=network-online.target\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            f"Environment=AWS_DEFAULT_REGION={region_var}\n"
+            f"ExecStart={exec_start}\n"
+            "UNIT\n"
+            "cat > /etc/systemd/system/praktika-log-exporter.timer <<UNIT\n"
+            "[Unit]\n"
+            f"Description=run praktika log exporter every {n}s\n"
             "[Timer]\n"
             f"OnBootSec={n}s\n"
             f"OnUnitActiveSec={n}s\n"
