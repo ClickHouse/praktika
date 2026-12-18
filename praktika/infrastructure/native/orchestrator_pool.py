@@ -291,19 +291,19 @@ class OrchestratorPool:
             f"arn:aws:s3:::{bucket}/external-pr-approvals/*",
         ]
 
-        # Datalake log shipping (opt-in via ext["datalake_logs"]): grant
+        # Datalake log shipping (opt-in via ext["log_export"]): grant
         # s3:PutObject on the artifact bucket's component-logs/ prefix so the baked
         # shipper can write the orchestrator log to the datalake, grep-able by
         # instance_id. Appended via extra_iam_statements (spliced below).
-        if self.ext.get("datalake_logs") and artifact_bucket:
-            from .log_sink import CHDB_DATALAKE, LogSink
+        if self.ext.get("log_export") and artifact_bucket:
+            from .log_export import S3_PARQUET, LogExport
 
-            extra_iam_statements = list(extra_iam_statements) + LogSink(
-                backend=CHDB_DATALAKE,
+            extra_iam_statements = list(extra_iam_statements) + LogExport(
+                destination=S3_PARQUET,
                 deploy_mode="baked",
                 component=self.name,
                 files=["/var/log/praktika-controller.log"],
-                datalake_bucket=artifact_bucket.split("/")[0],
+                s3_bucket=artifact_bucket.split("/")[0],
             ).iam_statements()
 
         self.ec2_role = IAMRole.Config(
@@ -431,11 +431,11 @@ class OrchestratorPool:
             # next to its log stream. Opt-in: custom metrics are billed per
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
-        if self.ext.get("datalake_logs"):
-            # Activates the baked praktika-log-shipper at boot: ships the
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot: ships the
             # orchestrator log to the artifact bucket as Parquet, grep-able by
             # instance_id, alongside the CloudWatch streams.
-            runtime_tags["praktika_datalake_logs"] = "1"
+            runtime_tags["praktika_log_export"] = "1"
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the

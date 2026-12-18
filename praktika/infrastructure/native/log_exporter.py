@@ -1,8 +1,8 @@
 """On-box component log shipper: tail -> parse -> Parquet -> datalake (S3).
 
-Runs as ``python3 -m praktika.infrastructure.native.log_shipper`` from the same
+Runs as ``python3 -m praktika.infrastructure.native.log_exporter`` from the same
 praktika wheel the component already installs, driven by a systemd timer (see
-``LogSink._chdb_block``). Each invocation:
+``LogExport._chdb_block``). Each invocation:
 
   1. reads new bytes/records since a persisted per-source offset (files) or
      journald cursor (units),
@@ -19,7 +19,7 @@ fine for operational logs (dedupe/accept-gaps at query time):
     ticks faster than one window, unread tail of the rotated file is skipped;
     and a line still being written at EOF is read as a truncated fragment.
 These are accepted; closing them would mean inode-tracking + newline-boundary
-bookkeeping not worth it for logs. See ``log_sink.py`` for the other limitations.
+bookkeeping not worth it for logs. See ``log_export.py`` for the other limitations.
 
 The Parquet row schema (all plain strings except ts; promote to
 ``LowCardinality`` at query time on the datalake side):
@@ -214,7 +214,7 @@ _PARQUET_SCHEMA = (
 
 
 def _write_parquet_chdb(rows, out_path: str) -> None:
-    import chdb  # installed on the box by LogSink._chdb_block
+    import chdb  # installed on the box by LogExport._chdb_block
 
     ndjson_path = out_path + ".ndjson"
     with open(ndjson_path, "w") as f:
@@ -243,7 +243,7 @@ def _write_parquet_chdb(rows, out_path: str) -> None:
 
 
 # writer name -> implementation. The seam that lets the shipping tool swap
-# without touching the provisioning side (LogSink).
+# without touching the provisioning side (LogExport).
 _WRITERS = {"chdb": _write_parquet_chdb}
 
 

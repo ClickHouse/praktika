@@ -1,23 +1,23 @@
 """Pluggable log shipping for native infrastructure components.
 
-A ``LogSink`` is the single seam every native component (``S3Proxy``,
+A ``LogExport`` is the single seam every native component (``S3Proxy``,
 ``DockerProxy``, ...) embeds to get its logs off the box. The component is
-backend-agnostic: at user_data-render time it asks the sink for three things —
+destination-agnostic: at user_data-render time it asks the sink for three things —
 
-  * ``managed_policy_arns()`` — AWS-managed policies the backend needs on the
+  * ``managed_policy_arns()`` — AWS-managed policies the destination needs on the
     EC2 role (e.g. ``CloudWatchAgentServerPolicy``),
   * ``iam_statements()``     — inline policy fragments (e.g. ``s3:PutObject`` on
     the datalake prefix),
   * ``user_data_block()``    — the bash spliced into the boot script that
     installs + starts whatever ships the logs,
 
-and the ``backend`` field selects *which tool* does the shipping. Swapping the
+and the ``destination`` field selects *which tool* does the shipping. Swapping the
 tool (chDB datalake <-> CloudWatch agent) is a one-field change that never
 touches the component.
 
 Backends:
 
-  * ``chdb_datalake`` (default) — an on-box shipper (``log_shipper`` module, run
+  * ``s3_parquet`` (default) — an on-box shipper (``log_exporter`` module, run
     from the same praktika wheel the component already installs) parses log
     lines with chDB and writes partitioned Parquet into the project artifact
     bucket, so component logs become SQL-queryable with the same engine PNA uses
@@ -35,24 +35,24 @@ Known limitations (documented rather than coded around):
   * One Parquet object per source per flush => small-file growth. Fine for glob
     reads for months; raise ``flush_interval_sec`` or add a compaction timer
     later if the object count becomes a problem.
-  * The ``cloudwatch`` backend tails ``files`` only (what the proxies emit);
-    ``journald_units`` is supported by the ``chdb_datalake`` backend only.
+  * The ``cloudwatch`` destination tails ``files`` only (what the proxies emit);
+    ``journald_units`` is supported by the ``s3_parquet`` destination only.
   * The datalake lands in the project artifact bucket, which may be public-read;
     the grant is scoped to each component's own ``component=<c>/`` prefix, and
     keys are unguessable, but logs are world-retrievable by exact key there. Point
-    ``datalake_bucket`` at a private bucket if a project needs them closed.
+    ``s3_bucket`` at a private bucket if a project needs them closed.
 """
 
 from dataclasses import dataclass, field
 from typing import List
 
 # Backend identifiers. Keep these as plain strings (not an enum) so a project
-# config can set `backend="cloudwatch"` without importing this module.
-CHDB_DATALAKE = "chdb_datalake"
+# config can set `destination="cloudwatch"` without importing this module.
+S3_PARQUET = "s3_parquet"
 CLOUDWATCH = "cloudwatch"
 NONE = "none"
 
-_BACKENDS = (CHDB_DATALAKE, CLOUDWATCH, NONE)
+_DESTINATIONS = (S3_PARQUET, CLOUDWATCH, NONE)
 
 _CLOUDWATCH_AGENT_POLICY = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 
@@ -75,9 +75,9 @@ def _datalake_write_arns(bucket: str, prefix: str, component: str) -> List[str]:
 
 
 @dataclass
-class LogSink:
-    # Which tool ships the logs. One of _BACKENDS.
-    backend: str = CHDB_DATALAKE
+class LogExport:
+    # Which tool ships the logs. One of _DESTINATIONS.
+    destination: str = S3_PARQUET
     # Logical component name -> parquet partition / CW stream suffix / S3 key seg.
     component: str = ""
 
@@ -85,13 +85,13 @@ class LogSink:
     files: List[str] = field(default_factory=list)            # log file paths
     journald_units: List[str] = field(default_factory=list)   # systemd unit names
 
-    # --- chdb_datalake backend ---
+    # --- s3_parquet destination ---
     # Artifact bucket the Parquet/gzip objects land in. Left empty: filled by
     # CloudInfrastructure during namespacing from the project's primary storage.
-    datalake_bucket: str = ""
-    datalake_prefix: str = "component-logs"
-    # S3 region of datalake_bucket. Empty => the shipper uses the instance region.
-    datalake_region: str = ""
+    s3_bucket: str = ""
+    s3_prefix: str = "component-logs"
+    # S3 region of s3_bucket. Empty => the shipper uses the instance region.
+    s3_region: str = ""
     # systemd timer cadence for the shipper.
     flush_interval_sec: int = 60
     # Runtime writer tool inside the shipper (chdb today; the seam leaves room
@@ -107,37 +107,37 @@ class LogSink:
     #     fleet, where per-boot pip-installing chdb across churn would be wasteful.
     deploy_mode: str = "boot_install"
 
-    # --- cloudwatch backend ---
+    # --- cloudwatch destination ---
     # Log group the files ship to. The role's CloudWatchAgentServerPolicy creates
     # the group/stream on first write.
     cloudwatch_log_group: str = ""
     retention_in_days: int = 90
 
     def validate(self) -> None:
-        if self.backend not in _BACKENDS:
+        if self.destination not in _DESTINATIONS:
             raise ValueError(
-                f"LogSink.backend={self.backend!r} is not one of {_BACKENDS}"
+                f"LogExport.destination={self.destination!r} is not one of {_DESTINATIONS}"
             )
-        if self.backend == NONE:
+        if self.destination == NONE:
             return
         if not self.component:
-            raise ValueError("LogSink.component is required for an active sink")
+            raise ValueError("LogExport.component is required for an active sink")
         if not self.files and not self.journald_units:
             raise ValueError(
-                "LogSink has nothing to collect (set files and/or journald_units)"
+                "LogExport has nothing to collect (set files and/or journald_units)"
             )
-        if self.backend == CLOUDWATCH and self.journald_units:
+        if self.destination == CLOUDWATCH and self.journald_units:
             raise ValueError(
-                "LogSink.cloudwatch backend tails files only; "
-                "journald_units needs the chdb_datalake backend"
+                "LogExport.cloudwatch destination tails files only; "
+                "journald_units needs the s3_parquet destination"
             )
-        if self.backend == CLOUDWATCH and not self.cloudwatch_log_group:
-            raise ValueError("LogSink.cloudwatch backend needs cloudwatch_log_group")
-        if self.backend == CHDB_DATALAKE and not self.datalake_bucket:
-            raise ValueError("LogSink.chdb_datalake backend needs datalake_bucket")
+        if self.destination == CLOUDWATCH and not self.cloudwatch_log_group:
+            raise ValueError("LogExport.cloudwatch destination needs cloudwatch_log_group")
+        if self.destination == S3_PARQUET and not self.s3_bucket:
+            raise ValueError("LogExport.s3_parquet destination needs s3_bucket")
 
     def is_active(self) -> bool:
-        return self.backend not in ("", NONE)
+        return self.destination not in ("", NONE)
 
     def is_ready(self) -> bool:
         """True once the sink has everything it needs to render (its destination
@@ -145,28 +145,28 @@ class LogSink:
         fills the datalake bucket / log group, mirroring proxied_buckets."""
         if not self.is_active():
             return False
-        if self.backend == CLOUDWATCH:
+        if self.destination == CLOUDWATCH:
             return bool(self.cloudwatch_log_group)
-        if self.backend == CHDB_DATALAKE:
-            return bool(self.datalake_bucket)
+        if self.destination == S3_PARQUET:
+            return bool(self.s3_bucket)
         return True
 
     # --- what the component asks for ---------------------------------------
 
     def managed_policy_arns(self) -> List[str]:
-        if self.backend == CLOUDWATCH:
+        if self.destination == CLOUDWATCH:
             return [_CLOUDWATCH_AGENT_POLICY]
         return []
 
     def iam_statements(self) -> List[dict]:
-        if self.backend == CHDB_DATALAKE:
+        if self.destination == S3_PARQUET:
             arns = _datalake_write_arns(
-                self.datalake_bucket, self.datalake_prefix, self.component
+                self.s3_bucket, self.s3_prefix, self.component
             )
             if arns:
                 return [
                     {
-                        "Sid": "ShipComponentLogsToDatalake",
+                        "Sid": "ExportComponentLogs",
                         "Effect": "Allow",
                         "Action": ["s3:PutObject"],
                         "Resource": arns,
@@ -185,13 +185,13 @@ class LogSink:
         # user_data. The component still contributes iam_statements().
         if self.deploy_mode == "baked":
             return ""
-        if self.backend == CLOUDWATCH:
+        if self.destination == CLOUDWATCH:
             return self._cloudwatch_block(region_var)
-        if self.backend == CHDB_DATALAKE:
+        if self.destination == S3_PARQUET:
             return self._chdb_block(python_bin, region_var)
         return ""
 
-    # --- backend renderers --------------------------------------------------
+    # --- destination renderers --------------------------------------------------
 
     def _cloudwatch_block(self, region_var: str) -> str:
         collect = ",\n".join(
@@ -235,19 +235,19 @@ class LogSink:
 
     def _chdb_block(self, python_bin: str, region_var: str) -> str:
         region_arg = (
-            f"--region {_sh_single_quote(self.datalake_region)} "
-            if self.datalake_region
+            f"--region {_sh_single_quote(self.s3_region)} "
+            if self.s3_region
             else ""
         )
         n = int(self.flush_interval_sec)
         exec_start = (
-            f"{python_bin} -m praktika.infrastructure.native.log_shipper "
+            f"{python_bin} -m praktika.infrastructure.native.log_exporter "
             f"--component {_sh_single_quote(self.component)} "
-            f"--bucket {_sh_single_quote(self.datalake_bucket)} "
-            f"--prefix {_sh_single_quote(self.datalake_prefix)} "
+            f"--bucket {_sh_single_quote(self.s3_bucket)} "
+            f"--prefix {_sh_single_quote(self.s3_prefix)} "
             f"{region_arg}"
             f"--writer {_sh_single_quote(self.writer)} "
-            "--state-dir /var/lib/praktika-log-shipper "
+            "--state-dir /var/lib/praktika-log-exporter "
             f"{self._shipper_source_args()}"
         )
         # Unquoted heredocs so ${REGION} (region_var) expands at boot. The unit
@@ -255,11 +255,11 @@ class LogSink:
         return (
             "# --- Component log shipping: parse with chDB, write Parquet to the "
             "datalake (S3) ---\n"
-            "# Runs the log_shipper module from the same praktika wheel as the "
+            "# Runs the log_exporter module from the same praktika wheel as the "
             "signer, on a timer.\n"
             f"{python_bin} -m pip install --quiet {_sh_single_quote(self.writer)}\n"
-            "install -d /var/lib/praktika-log-shipper\n"
-            "cat > /etc/systemd/system/praktika-log-shipper.service <<UNIT\n"
+            "install -d /var/lib/praktika-log-exporter\n"
+            "cat > /etc/systemd/system/praktika-log-exporter.service <<UNIT\n"
             "[Unit]\n"
             "Description=praktika component log shipper (chDB -> datalake Parquet on S3)\n"
             "After=network-online.target\n"
@@ -269,7 +269,7 @@ class LogSink:
             f"Environment=AWS_DEFAULT_REGION={region_var}\n"
             f"ExecStart={exec_start}\n"
             "UNIT\n"
-            "cat > /etc/systemd/system/praktika-log-shipper.timer <<UNIT\n"
+            "cat > /etc/systemd/system/praktika-log-exporter.timer <<UNIT\n"
             "[Unit]\n"
             f"Description=run praktika log shipper every {n}s\n"
             "[Timer]\n"
@@ -280,5 +280,5 @@ class LogSink:
             "WantedBy=timers.target\n"
             "UNIT\n"
             "systemctl daemon-reload\n"
-            "systemctl enable --now praktika-log-shipper.timer\n"
+            "systemctl enable --now praktika-log-exporter.timer\n"
         )

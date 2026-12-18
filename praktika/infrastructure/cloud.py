@@ -935,18 +935,18 @@ class CloudInfrastructure:
                 # Tailscale user identity + URIs); derive its log group from the
                 # project slug unless set explicitly, mirroring
                 # /{project}/praktika-controller. Only when a project explicitly
-                # opts into chdb_datalake do we fill the datalake bucket from the
+                # opts into s3_parquet do we fill the datalake bucket from the
                 # primary storage.
-                if proxy.log_backend in ("", "cloudwatch") and not proxy.cloudwatch_log_group:
+                if proxy.log_destination in ("", "cloudwatch") and not proxy.cloudwatch_log_group:
                     proxy.cloudwatch_log_group = (
                         f"/{self._project_prefix()}/praktika-s3-proxy"
                     )
                 if (
-                    proxy.log_backend == "chdb_datalake"
-                    and not proxy.datalake_bucket
+                    proxy.log_destination == "s3_parquet"
+                    and not proxy.s3_bucket
                     and self.storages
                 ):
-                    proxy.datalake_bucket = self.storages[0].name
+                    proxy.s3_bucket = self.storages[0].name
                 # Re-derive the S3 IAM statement + user_data from the final
                 # hostname, bucket names, and log sink.
                 proxy._refresh()

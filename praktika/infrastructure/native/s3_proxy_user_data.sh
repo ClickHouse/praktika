@@ -216,7 +216,7 @@ systemctl enable --now caddy
 tailscale serve --bg 8080
 
 # --- Ship the Caddy access log (the per-user /term audit trail) off the box via
-#     the component's LogSink (log_sink.py). The default backend parses it with
+#     the component's LogExport (log_export.py). The default destination parses it with
 #     chDB and writes Parquet to the datalake; the cloudwatch backend tails it
 #     with the CloudWatch agent instead. Rendered to "" when no sink is active. ---
-__LOG_SINK_BLOCK__
+__LOG_EXPORT_BLOCK__

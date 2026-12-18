@@ -109,16 +109,16 @@ Alongside CloudWatch, instances can ship the same log files to the **artifact
 bucket as partitioned Parquet**, so logs are SQL-queryable with the same engine
 as the CI DB and **grep-able by `instance_id`** across the whole fleet at once
 (CloudWatch forces you into one per-instance stream at a time). This is the
-pluggable `LogSink` mechanism (`praktika.infrastructure.native.log_sink`): a
-small on-box shipper (`log_shipper`) tails the files since a persisted offset,
+pluggable `LogExport` mechanism (`praktika.infrastructure.native.log_export`): a
+small on-box shipper (`log_exporter`) tails the files since a persisted offset,
 parses them, writes Parquet with chDB, and uploads to
 `s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
 
 Like the system-log streamer it is **baked into every image** (the shipper +
 chDB live in a dedicated exporter venv, isolated from the job base venv; the
-`praktika-log-shipper.service`/`.timer` are baked) and **tag-activated at boot**
+`praktika-log-exporter.service`/`.timer` are baked) and **tag-activated at boot**
 by the
-`praktika-configure-cloudwatch-agent` script via the `praktika_datalake_logs`
+`praktika-configure-cloudwatch-agent` script via the `praktika_log_export`
 instance tag. It ships `/var/log/praktika-controller.log` (+
 `/var/log/praktika-system.log`) and runs **alongside** the CloudWatch streams,
 not instead of them. Objects expire with the bucket's `retention_days`
@@ -126,12 +126,12 @@ not instead of them. Objects expire with the bucket's `retention_days`
 
 ### Turning it on for a pool
 
-Set `ext["datalake_logs"]` on the pool config (adds the `praktika_datalake_logs`
+Set `ext["log_export"]` on the pool config (adds the `praktika_log_export`
 tag and the `s3:PutObject` grant on `component-logs/`):
 
 ```python
-RunnerPool(name="arm-small", ..., ext={"datalake_logs": True})
-OrchestratorPool(..., ext={"datalake_logs": True})
+RunnerPool(name="arm-small", ..., ext={"log_export": True})
+OrchestratorPool(..., ext={"log_export": True})
 ```
 
 Changing which files/engine are shipped lives in the image recipe, so it needs
@@ -157,7 +157,7 @@ bucket is public-read, so these logs (incl. the proxy's `/term` audit records)
 are world-retrievable *by exact key* — there is no public `ListBucket` and keys
 embed the non-public instance-id + a millisecond stamp, so they are not
 enumerable or guessable. This is an **accepted** exposure for non-sensitive CI
-logs; point `datalake_bucket` at a private bucket if a project needs it closed.
+logs; point `s3_bucket` at a private bucket if a project needs it closed.
 
 ## Known limitations
 

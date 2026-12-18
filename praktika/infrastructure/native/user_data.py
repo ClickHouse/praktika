@@ -43,7 +43,7 @@ def s3_proxy_user_data(
     oauth_client_secret_ssm,
     proxied_buckets,
     praktika_wheel,
-    log_sink_block,
+    log_export_block,
     max_debug_sessions=5,
 ):
     """Render the S3 report proxy bootstrap script.
@@ -65,7 +65,7 @@ def s3_proxy_user_data(
         "__TS_HOSTNAME__",
         "__PROXIED_BUCKETS__",
         "__PRAKTIKA_WHL__",
-        "__LOG_SINK_BLOCK__",
+        "__LOG_EXPORT_BLOCK__",
         "__MAX_DEBUG_SESSIONS__",
     )
     for ph in placeholders:
@@ -80,7 +80,7 @@ def s3_proxy_user_data(
         .replace("__PROXIED_BUCKETS__", " ".join(proxied_buckets))
         .replace("__PRAKTIKA_WHL__", praktika_wheel)
         # Spliced verbatim (the sink renders a full bash block or "").
-        .replace("__LOG_SINK_BLOCK__", log_sink_block)
+        .replace("__LOG_EXPORT_BLOCK__", log_export_block)
         .replace("__MAX_DEBUG_SESSIONS__", str(int(max_debug_sessions)))
     )
     # EC2 caps user_data at 16 KiB raw (pre-base64). With the Python payloads now

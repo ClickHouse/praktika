@@ -198,7 +198,7 @@ def _runner_pool(
     untrusted: bool = False,
     runtime_source: str = ".",
     host_metrics: bool = False,
-    datalake_logs: bool = True,
+    log_export: bool = True,
 ):
     ext = dict(ext) if ext is not None else {}
     # Opt-in CPU/mem/disk metrics to the CWAgent namespace so a runner that dies
@@ -209,8 +209,8 @@ def _runner_pool(
     # Ship the controller (+system) logs to the artifact-bucket datalake as
     # Parquet (chDB), grep-able by instance_id, alongside the CloudWatch streams.
     # On for every pool here; the framework default is off.
-    if datalake_logs:
-        ext["datalake_logs"] = True
+    if log_export:
+        ext["log_export"] = True
     # Pick the per-trust-tier S3 scopes (positive allow-lists; see the constants
     # above). Untrusted pr-* pools write their own PRs/ tier, trusted pools write
     # REFs/ — so an untrusted runner simply has no grant to write a trusted run's
@@ -397,7 +397,7 @@ _orchestrator_pool = Components.OrchestratorPool(
         "system_logs": True,
         # Ship the orchestrator log to the artifact-bucket datalake as Parquet
         # (chDB), grep-able by instance_id, alongside the CloudWatch streams.
-        "datalake_logs": True,
+        "log_export": True,
         # Run the orchestrator on the checkout's Praktika (not the AMI-baked
         # version), so PR/branch changes to the engine are exercised in
         # orchestration too. The `-base` orchestrator stays pinned. See
@@ -445,7 +445,7 @@ _orchestrator_pool_base = Components.OrchestratorPool(
         "system_logs": True,
         # Ship the orchestrator log to the artifact-bucket datalake (chDB -> Parquet),
         # grep-able by instance_id, alongside the CloudWatch streams.
-        "datalake_logs": True,
+        "log_export": True,
         # This pool only runs the PR-event "PR Prev Version" (orchestrator_filter="base");
         # it has no push workflow. Empty list = the webhook Lambda rejects all push
         # events, so a main push isn't enqueued here only to match nothing and post a

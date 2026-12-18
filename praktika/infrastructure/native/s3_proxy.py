@@ -7,7 +7,7 @@ from praktika.infrastructure.iam_role import IAMRole
 from praktika.infrastructure.launch_template import LaunchTemplate
 
 from .configs import S3_PROXY_INSTANCE_PROFILE_NAME, S3_PROXY_ROLE_NAME
-from .log_sink import CLOUDWATCH, LogSink
+from .log_export import CLOUDWATCH, LogExport
 from .user_data import s3_proxy_user_data
 
 
@@ -101,24 +101,24 @@ class S3Proxy:
         "/packages/head/praktika-0.0.0-py3-none-any.whl"
     )
     # Where the Caddy access log (the per-user /term audit trail) ships, via a
-    # pluggable LogSink (see log_sink.py). The default backend `chdb_datalake`
+    # pluggable LogExport (see log_export.py). The default destination `s3_parquet`
     # parses it with chDB and writes Parquet into the project artifact bucket, so
     # it is SQL-queryable with the same engine as the CI DB / PNA. Set
-    # `log_backend="cloudwatch"` (or set `cloudwatch_log_group` directly) to keep
-    # the durable CloudWatch audit trail instead. One of "", chdb_datalake,
+    # `log_destination="cloudwatch"` (or set `cloudwatch_log_group` directly) to keep
+    # the durable CloudWatch audit trail instead. One of "", s3_parquet,
     # cloudwatch, none; "" => auto (cloudwatch iff cloudwatch_log_group is set,
-    # else chdb_datalake).
-    log_backend: str = ""
-    # CloudWatch log group for the `cloudwatch` backend. Left empty with
-    # log_backend="cloudwatch": CloudInfrastructure derives
+    # else s3_parquet).
+    log_destination: str = ""
+    # CloudWatch log group for the `cloudwatch` destination. Left empty with
+    # log_destination="cloudwatch": CloudInfrastructure derives
     # "/{project}/praktika-s3-proxy" during namespacing (mirroring the
     # controller's "/{project}/praktika-controller").
     cloudwatch_log_group: str = ""
-    # Artifact bucket + key prefix the datalake backend writes Parquet to. Empty
+    # Artifact bucket + key prefix the datalake destination writes Parquet to. Empty
     # bucket => CloudInfrastructure fills it with the project's primary storage
     # during namespacing (the proxy already reads it).
-    datalake_bucket: str = ""
-    datalake_prefix: str = "component-logs"
+    s3_bucket: str = ""
+    s3_prefix: str = "component-logs"
     security_group_ids: List[str] = field(default_factory=list)
     security_group_names: List[str] = field(default_factory=list)
     volume_size_gb: int = 20
@@ -129,7 +129,7 @@ class S3Proxy:
     instance_profile: IAMInstanceProfile.Config = field(init=False)
     launch_template: LaunchTemplate.Config = field(init=False)
     autoscaling_group: AutoScalingGroup.Config = field(init=False)
-    log_sink: LogSink = field(init=False)
+    log_export: LogExport = field(init=False)
 
     def __post_init__(self):
         if not self.hostname:
@@ -142,8 +142,8 @@ class S3Proxy:
             self.security_group_names = [f"{self.vpc_name}-sg"]
 
         # Managed-policy ARNs are derived from the log sink in _refresh()
-        # (e.g. CloudWatchAgentServerPolicy only when the cloudwatch backend is
-        # in use); the datalake backend needs no managed policy, just the inline
+        # (e.g. CloudWatchAgentServerPolicy only when the cloudwatch destination is
+        # in use); the datalake destination needs no managed policy, just the inline
         # s3:PutObject statement _refresh() adds.
         self.ec2_role = IAMRole.Config(
             name=S3_PROXY_ROLE_NAME,
@@ -238,20 +238,20 @@ class S3Proxy:
             }
         )
         # Log shipping: the sink contributes its own IAM (managed policy for the
-        # cloudwatch backend, inline s3:PutObject for the datalake backend) and
+        # cloudwatch destination, inline s3:PutObject for the datalake destination) and
         # the boot block that installs + starts the shipper.
-        self.log_sink = self._build_log_sink()
-        statements.extend(self.log_sink.iam_statements())
-        self.ec2_role.policy_arns = self.log_sink.managed_policy_arns()
+        self.log_export = self._build_log_export()
+        statements.extend(self.log_export.iam_statements())
+        self.ec2_role.policy_arns = self.log_export.managed_policy_arns()
         self.ec2_role.inline_policies = {
             "S3ProxyAccess": {
                 "Version": "2012-10-17",
                 "Statement": statements,
             }
         }
-        log_sink_block = (
-            self.log_sink.user_data_block(python_bin="/usr/bin/python3.13")
-            if self.log_sink.is_ready()
+        log_export_block = (
+            self.log_export.user_data_block(python_bin="/usr/bin/python3.13")
+            if self.log_export.is_ready()
             else ""
         )
         self.launch_template.user_data = s3_proxy_user_data(
@@ -261,29 +261,29 @@ class S3Proxy:
             oauth_client_secret_ssm=self.tailscale_oauth_client_secret_ssm,
             proxied_buckets=self.proxied_buckets,
             praktika_wheel=self.praktika_wheel,
-            log_sink_block=log_sink_block,
+            log_export_block=log_export_block,
             max_debug_sessions=self.max_debug_sessions,
         )
 
-    def _build_log_sink(self) -> LogSink:
-        """Resolve the LogSink from the component's logging config. Backend
-        selection: explicit `log_backend` wins; otherwise `cloudwatch` by default
+    def _build_log_export(self) -> LogExport:
+        """Resolve the LogExport from the component's logging config. Backend
+        selection: explicit `log_destination` wins; otherwise `cloudwatch` by default
         (the proxy's Caddy access log carries Tailscale user identity + the URIs
         they hit, so it stays on the durable, private CloudWatch trail unless a
-        project explicitly opts into `chdb_datalake` with a `datalake_bucket` —
+        project explicitly opts into `s3_parquet` with a `s3_bucket` —
         ideally a private one, since the artifact bucket may be public-read)."""
-        if self.log_backend:
-            backend = self.log_backend
+        if self.log_destination:
+            destination = self.log_destination
         else:
-            backend = CLOUDWATCH
-        return LogSink(
-            backend=backend,
+            destination = CLOUDWATCH
+        return LogExport(
+            destination=destination,
             component="s3-proxy",
             # The per-user /term audit trail Caddy writes (see Caddyfile).
             files=["/var/log/caddy/access.log"],
-            datalake_bucket=self.datalake_bucket,
-            datalake_prefix=self.datalake_prefix,
-            datalake_region=self.region,
+            s3_bucket=self.s3_bucket,
+            s3_prefix=self.s3_prefix,
+            s3_region=self.region,
             cloudwatch_log_group=self.cloudwatch_log_group,
         )
 

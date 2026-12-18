@@ -589,27 +589,27 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
-            # Datalake log shipping (opt-in via ext["datalake_logs"]): grant
+            # Datalake log shipping (opt-in via ext["log_export"]): grant
             # s3:PutObject on the artifact bucket's component-logs/ prefix so the
-            # baked shipper can write Parquet. Reuses LogSink so the grant matches
+            # baked shipper can write Parquet. Reuses LogExport so the grant matches
             # the proxy's exactly. The on-box unit is baked into the AMI and
             # tag-activated; this only adds the IAM.
-            if self.ext.get("datalake_logs"):
-                from .log_sink import CHDB_DATALAKE, LogSink
+            if self.ext.get("log_export"):
+                from .log_export import S3_PARQUET, LogExport
 
-                datalake_bucket = (
+                s3_bucket = (
                     (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "")
                     .strip()
                     .split("/")[0]
                 )
-                if datalake_bucket:
+                if s3_bucket:
                     runner_statements.extend(
-                        LogSink(
-                            backend=CHDB_DATALAKE,
+                        LogExport(
+                            destination=S3_PARQUET,
                             deploy_mode="baked",
                             component=self.name,
                             files=["/var/log/praktika-controller.log"],
-                            datalake_bucket=datalake_bucket,
+                            s3_bucket=s3_bucket,
                         ).iam_statements()
                     )
             self.ec2_role = IAMRole.Config(
@@ -656,12 +656,12 @@ class RunnerPool:
             # next to its log stream. Opt-in: custom metrics are billed per
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
-        if self.ext.get("datalake_logs"):
-            # Activates the baked praktika-log-shipper at boot: ships the
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot: ships the
             # controller (+system) logs to the artifact bucket as Parquet,
             # grep-able by instance_id, alongside the CloudWatch streams. The
             # shipper reads this bucket from the praktika_artifact_bucket tag above.
-            runtime_tags["praktika_datalake_logs"] = "1"
+            runtime_tags["praktika_log_export"] = "1"
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the

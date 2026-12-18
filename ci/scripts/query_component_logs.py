@@ -3,7 +3,7 @@
 
 Native component instances (runners, orchestrators, the s3/docker proxy) ship
 their logs to the project artifact bucket as partitioned Parquet via the baked
-``LogSink`` shipper (see ``praktika.infrastructure.native.log_sink`` and
+``LogExport`` shipper (see ``praktika.infrastructure.native.log_export`` and
 ``docs/logging.md``). This is a thin helper to read them back with chDB —
 grep-able by ``instance_id``, filterable by pool/date, full SQL.
 

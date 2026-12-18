@@ -21,7 +21,7 @@ RETENTION_PREFIXES = [
     "external-pr-approvals/",
     "job-runner/",
     "workflow-orchestrator/",
-    "component-logs/",  # LogSink datalake (per-minute Parquet) — expire with the bucket
+    "component-logs/",  # LogExport (per-minute Parquet) — expire with the bucket
 ]
 
 # Shorter retention than the bucket-wide retention_days. Repo snapshots are large

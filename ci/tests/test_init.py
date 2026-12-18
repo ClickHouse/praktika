@@ -376,7 +376,7 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
             f"{project_slug}-praktika-controller-runtime",
             f"{project_slug}-praktika-controller",
             f"{project_slug}-praktika-log-exporter-src",
-            f"{project_slug}-praktika-log-shipper",
+            f"{project_slug}-praktika-log-exporter",
             f"{project_slug}-project-image-test",
         ]
         project_test_component = builder.inline_components[5]
