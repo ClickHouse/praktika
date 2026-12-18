@@ -103,6 +103,89 @@ image — flipping it does **not** require an AMI rebuild.
 See also the runner-instance boot-failure diagnostics in the repo root
 [`CLAUDE.md`](../CLAUDE.md).
 
+## Log export (S3 Parquet / CIDB)
+
+Alongside CloudWatch, instances can export the same log files to a queryable
+store — **grep-able by `instance_id`** across the whole fleet at once (CloudWatch
+forces you into one per-instance stream at a time). This is the pluggable
+`LogExport` mechanism (`praktika.infrastructure.native.log_export`): a small
+on-box exporter (`log_exporter`) tails the files since a persisted offset, parses
+each line into a fixed row, and writes to the chosen **destination(s)**:
+
+- **`s3_parquet`** — Parquet with chDB, uploaded to
+  `s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
+- **`cidb`** — HTTP-insert into the CIDB cluster's `component_logs` table.
+
+### Schema
+
+One row per log line. Same columns for both destinations:
+
+| column | type | notes |
+|---|---|---|
+| `ts` | `DateTime64(3,'UTC')` | line timestamp (JSON logs); **export/flush time** for plaintext (the true time is in `message`) |
+| `component` | `LowCardinality(String)` | pool / component name (also the S3 partition) |
+| `instance_id` | `String` | EC2 id (also in the S3 key path) |
+| `source` | `LowCardinality(String)` | log file path / `journald:<unit>` |
+| `level` | `LowCardinality(String)` | populated for JSON logs; empty for plaintext (level is in `message`) |
+| `message` | `String` | the log line |
+| `fields` | `String` | the raw line (JSON/text) — nothing the parser didn't lift is lost |
+
+Physical form: for `s3_parquet` these are the Parquet columns; for `cidb` it's the
+`default.component_logs` `ReplicatedMergeTree` (90-day TTL) in
+[`cidb_schema.sql`](../praktika/infrastructure/native/cidb_schema.sql), ordered by
+`(component, instance_id, ts)`.
+
+Like the system-log streamer it is **baked into every image** (the shipper +
+chDB live in a dedicated exporter venv, isolated from the job base venv; the
+`praktika-log-exporter.service`/`.timer` are baked) and **tag-activated at boot**
+by the
+`praktika-configure-cloudwatch-agent` script via the `praktika_log_export`
+instance tag. It ships `/var/log/praktika-controller.log` (+
+`/var/log/praktika-system.log`) and runs **alongside** the CloudWatch streams,
+not instead of them. Objects expire with the bucket's `retention_days`
+(`component-logs/` is in `RETENTION_PREFIXES`).
+
+### Turning it on for a pool
+
+Set `ext["log_export"]` on the pool config. The value picks the **destination**:
+
+```python
+RunnerPool(name="arm-small", ..., ext={"log_export": True})     # "s3_parquet" (default)
+RunnerPool(name="arm-small", ..., ext={"log_export": "cidb"})   # insert into the CIDB ClickHouse
+```
+
+- `True` / `"s3_parquet"` — Parquet to the artifact bucket (`s3:PutObject` on
+  `component-logs/`), queried per [`querying-component-logs.md`](querying-component-logs.md).
+- `"cidb"` — HTTP-insert into the CIDB cluster's `component_logs` table (next to
+  `checks`), using the `SECRET_CI_DB_CONNECTION` secret runners already hold. Query
+  it in the CIDB ClickHouse: `SELECT … FROM component_logs WHERE instance_id=…`.
+  The table is in `cidb_schema.sql` (applied on the CIDB cluster's next boot).
+
+Changing the destination/files lives in the image recipe + instance tags, so it
+needs an **AMI rebuild**; the exporter unit itself is baked once.
+
+### Querying
+
+```sql
+-- everything a given instance logged
+SELECT ts, level, message FROM s3(
+  'https://<bucket>.s3.<region>.amazonaws.com/component-logs/**/*.parquet', 'Parquet')
+WHERE instance_id = 'i-0123…' ORDER BY ts;
+```
+
+`instance_id` is a column **and** in the S3 key path, so a key-prefix listing or
+a `WHERE instance_id=…` both work. Shipping is **best-effort** (fine for
+operational logs): a retry can re-ship a window (duplicates), and the byte-offset
+cursor can drop a small amount around log rotation or a terminating instance's
+last (≤ flush-interval) window. Accept/dedupe at query time.
+
+The destination is the project **artifact bucket**. For the praktika project that
+bucket is public-read, so these logs (incl. the proxy's `/term` audit records)
+are world-retrievable *by exact key* — there is no public `ListBucket` and keys
+embed the non-public instance-id + a millisecond stamp, so they are not
+enumerable or guessable. This is an **accepted** exposure for non-sensitive CI
+logs; point `s3_bucket` at a private bucket if a project needs it closed.
+
 ## Known limitations
 
 - **Growth / rotation.** `/var/log/praktika-system.log` (like

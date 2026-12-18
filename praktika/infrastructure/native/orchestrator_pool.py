@@ -291,6 +291,26 @@ class OrchestratorPool:
             f"arn:aws:s3:::{bucket}/external-pr-approvals/*",
         ]
 
+        # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+        # "cidb"): add the destination's IAM via LogExport, appended through
+        # extra_iam_statements (spliced below).
+        if self.ext.get("log_export"):
+            from .log_export import LogExport, normalize_destinations
+
+            cidb_secret = (
+                getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+            ).strip()
+            s3_bucket = artifact_bucket.split("/")[0] if artifact_bucket else ""
+            for dest in normalize_destinations(self.ext.get("log_export")):
+                extra_iam_statements = list(extra_iam_statements) + LogExport(
+                    destination=dest,
+                    deploy_mode="baked",
+                    component=self.name,
+                    files=["/var/log/praktika-controller.log"],
+                    s3_bucket=s3_bucket,
+                    cidb_secret=cidb_secret,
+                ).iam_statements()
+
         self.ec2_role = IAMRole.Config(
             name=self.ec2_role_name,
             trust_service="ec2.amazonaws.com",
@@ -416,6 +436,19 @@ class OrchestratorPool:
             # next to its log stream. Opt-in: custom metrics are billed per
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot. The tag value is a
+            # comma-separated list of destinations ("s3_parquet", "cidb", or both).
+            from .log_export import normalize_destinations
+
+            dests = normalize_destinations(self.ext.get("log_export"))
+            runtime_tags["praktika_log_export"] = ",".join(dests)
+            if "cidb" in dests:
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the
