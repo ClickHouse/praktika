@@ -430,41 +430,20 @@ esac
 PRAKTIKA_LOG_EXPORT=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export || true)
 PRAKTIKA_LOG_EXPORT=$(printf '%s' "${PRAKTIKA_LOG_EXPORT:-}" | tr '[:upper:]' '[:lower:]')
 case "$PRAKTIKA_LOG_EXPORT" in 1|true|yes|on|enabled) PRAKTIKA_LOG_EXPORT=s3_parquet ;; esac
-EXPORT_ENABLED=0
-if [ -x /opt/praktika/log-exporter/venv/bin/python ]; then
-  case "$PRAKTIKA_LOG_EXPORT" in
-    s3_parquet)
-      BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
-      if [ -n "$BUCKET" ]; then
-        mkdir -p /etc/praktika /var/lib/praktika-log-exporter
-        cat > /etc/praktika/log-exporter.env <<ENVEOF
-PRAKTIKA_LOG_EXPORT_DESTINATION=s3_parquet
+if [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && [ -x /opt/praktika/log-exporter/venv/bin/python ]; then
+  # Resolve the config for every destination (the exporter uses what each needs).
+  BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
+  SECRET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export_cidb_secret || true)
+  mkdir -p /etc/praktika /var/lib/praktika-log-exporter
+  cat > /etc/praktika/log-exporter.env <<ENVEOF
+PRAKTIKA_LOG_EXPORT_DESTINATIONS=$PRAKTIKA_LOG_EXPORT
 PRAKTIKA_LOG_EXPORT_BUCKET=$BUCKET
-PRAKTIKA_LOG_EXPORT_CIDB_SECRET=
-PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
-ENVEOF
-        EXPORT_ENABLED=1
-      fi
-      ;;
-    cidb)
-      SECRET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export_cidb_secret || true)
-      if [ -n "$SECRET" ]; then
-        mkdir -p /etc/praktika /var/lib/praktika-log-exporter
-        cat > /etc/praktika/log-exporter.env <<ENVEOF
-PRAKTIKA_LOG_EXPORT_DESTINATION=cidb
-PRAKTIKA_LOG_EXPORT_BUCKET=
 PRAKTIKA_LOG_EXPORT_CIDB_SECRET=$SECRET
 PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
 ENVEOF
-        EXPORT_ENABLED=1
-      fi
-      ;;
-  esac
-fi
-if [ "$EXPORT_ENABLED" = 1 ]; then
   systemctl enable --now praktika-log-exporter.timer || true
 else
-  [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && echo "praktika_log_export=$PRAKTIKA_LOG_EXPORT set but config or exporter venv missing; exporter not started" >&2
+  [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && echo "praktika_log_export=$PRAKTIKA_LOG_EXPORT set but exporter venv missing; exporter not started" >&2
   systemctl disable --now praktika-log-exporter.timer || true
 fi
 """
@@ -613,7 +592,7 @@ def _praktika_log_exporter_component(name: str):
         "/bin/sh -c '"
         "/opt/praktika/log-exporter/venv/bin/python "
         "/opt/praktika/log-exporter/log_exporter.py "
-        '--destination "$$PRAKTIKA_LOG_EXPORT_DESTINATION" '
+        '--destinations "$$PRAKTIKA_LOG_EXPORT_DESTINATIONS" '
         '--component "$$PRAKTIKA_LOG_EXPORT_COMPONENT" '
         '--bucket "$$PRAKTIKA_LOG_EXPORT_BUCKET" '
         '--cidb-secret "$$PRAKTIKA_LOG_EXPORT_CIDB_SECRET" '

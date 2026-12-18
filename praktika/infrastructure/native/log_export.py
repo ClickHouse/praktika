@@ -62,6 +62,16 @@ def _ssm_parameter_arn(name: str) -> str:
         return value
     return f"arn:aws:ssm:*:*:parameter/{value.lstrip('/')}"
 
+
+def normalize_destinations(value) -> List[str]:
+    """Normalize an ``ext["log_export"]`` value to a list of destination strings.
+    Accepts ``True`` (-> ["s3_parquet"]), a string ("cidb"), or a list
+    (["s3_parquet", "cidb"] to export to both)."""
+    if not value:
+        return []
+    items = value if isinstance(value, (list, tuple)) else [value]
+    return [S3_PARQUET if i is True else str(i) for i in items if i]
+
 _CLOUDWATCH_AGENT_POLICY = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 
 
@@ -326,7 +336,7 @@ class LogExport:
         exec_start = (
             f"{python_bin} -m praktika.infrastructure.native.log_exporter "
             f"--component {_sh_single_quote(self.component)} "
-            "--destination cidb "
+            "--destinations cidb "
             f"--cidb-secret {_sh_single_quote(self.cidb_secret)} "
             f"--cidb-database {_sh_single_quote(self.cidb_database)} "
             f"--cidb-table {_sh_single_quote(self.cidb_table)} "

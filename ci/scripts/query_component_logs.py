@@ -119,8 +119,10 @@ def _build_sql(args) -> str:
     if args.level:
         # Proxy logs are JSON (level column populated); runner/controller logs are
         # plaintext "TS [i-...] LEVEL msg" (level embedded in message) — match both.
+        # Case-insensitive: proxy JSON logs use lowercase levels ("error"); the
+        # embedded level in plaintext runner logs is uppercase ("INFO").
         lv = args.level.upper()
-        where.append(f"(level = '{lv}' OR message LIKE '% {lv} %')")
+        where.append(f"(upper(level) = '{lv}' OR upper(message) LIKE '% {lv} %')")
     if args.grep:
         esc = args.grep.replace("'", "''")
         where.append(f"message ILIKE '%{esc}%'")

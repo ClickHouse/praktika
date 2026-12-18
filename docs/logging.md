@@ -103,16 +103,37 @@ image — flipping it does **not** require an AMI rebuild.
 See also the runner-instance boot-failure diagnostics in the repo root
 [`CLAUDE.md`](../CLAUDE.md).
 
-## Datalake log shipper (chDB → Parquet on S3)
+## Log export (S3 Parquet / CIDB)
 
-Alongside CloudWatch, instances can ship the same log files to the **artifact
-bucket as partitioned Parquet**, so logs are SQL-queryable with the same engine
-as the CI DB and **grep-able by `instance_id`** across the whole fleet at once
-(CloudWatch forces you into one per-instance stream at a time). This is the
-pluggable `LogExport` mechanism (`praktika.infrastructure.native.log_export`): a
-small on-box shipper (`log_exporter`) tails the files since a persisted offset,
-parses them, writes Parquet with chDB, and uploads to
-`s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
+Alongside CloudWatch, instances can export the same log files to a queryable
+store — **grep-able by `instance_id`** across the whole fleet at once (CloudWatch
+forces you into one per-instance stream at a time). This is the pluggable
+`LogExport` mechanism (`praktika.infrastructure.native.log_export`): a small
+on-box exporter (`log_exporter`) tails the files since a persisted offset, parses
+each line into a fixed row, and writes to the chosen **destination(s)**:
+
+- **`s3_parquet`** — Parquet with chDB, uploaded to
+  `s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
+- **`cidb`** — HTTP-insert into the CIDB cluster's `component_logs` table.
+
+### Schema
+
+One row per log line. Same columns for both destinations:
+
+| column | type | notes |
+|---|---|---|
+| `ts` | `DateTime64(3,'UTC')` | line timestamp (JSON logs); **export/flush time** for plaintext (the true time is in `message`) |
+| `component` | `LowCardinality(String)` | pool / component name (also the S3 partition) |
+| `instance_id` | `String` | EC2 id (also in the S3 key path) |
+| `source` | `LowCardinality(String)` | log file path / `journald:<unit>` |
+| `level` | `LowCardinality(String)` | populated for JSON logs; empty for plaintext (level is in `message`) |
+| `message` | `String` | the log line |
+| `fields` | `String` | the raw line (JSON/text) — nothing the parser didn't lift is lost |
+
+Physical form: for `s3_parquet` these are the Parquet columns; for `cidb` it's the
+`default.component_logs` `ReplicatedMergeTree` (90-day TTL) in
+[`cidb_schema.sql`](../praktika/infrastructure/native/cidb_schema.sql), ordered by
+`(component, instance_id, ts)`.
 
 Like the system-log streamer it is **baked into every image** (the shipper +
 chDB live in a dedicated exporter venv, isolated from the job base venv; the

@@ -306,7 +306,9 @@ def _insert_cidb(rows, secret_name, database, table, region) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="praktika component log exporter")
     ap.add_argument("--component", required=True)
-    ap.add_argument("--destination", default="s3_parquet", choices=["s3_parquet", "cidb"])
+    # One or more destinations, comma-separated (e.g. "s3_parquet,cidb") — the
+    # rows are collected once and written to each.
+    ap.add_argument("--destinations", default="s3_parquet")
     ap.add_argument("--state-dir", required=True)
     ap.add_argument("--region", default="")
     ap.add_argument("--file", dest="files", action="append", default=[])
@@ -351,32 +353,44 @@ def main(argv=None) -> int:
         r["component"] = args.component
         r["instance_id"] = instance_id
 
-    if args.destination == "cidb":
-        _insert_cidb(rows, args.cidb_secret, args.cidb_database, args.cidb_table, region)
-        dest = f"cidb:{args.cidb_database}.{args.cidb_table}"
-    else:
-        ms = int(time.time() * 1000)
-        now = time.gmtime(ms / 1000)
-        key = (
-            f"{args.prefix.strip('/')}/component={args.component}/"
-            f"date={time.strftime('%Y-%m-%d', now)}/hour={time.strftime('%H', now)}/"
-            f"{instance_id}-{ms}.parquet"
-        )
-        out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
-        try:
-            _WRITERS[args.writer](rows, out_path)
-            _upload(out_path, args.bucket, key, region)
-        finally:
+    destinations = [d.strip() for d in args.destinations.split(",") if d.strip()]
+    written = []
+    for dest in destinations:
+        if dest == "cidb":
+            if not args.cidb_secret:
+                raise SystemExit("cidb destination needs --cidb-secret")
+            _insert_cidb(
+                rows, args.cidb_secret, args.cidb_database, args.cidb_table, region
+            )
+            written.append(f"cidb:{args.cidb_database}.{args.cidb_table}")
+        elif dest == "s3_parquet":
+            if not args.bucket:
+                raise SystemExit("s3_parquet destination needs --bucket")
+            ms = int(time.time() * 1000)
+            now = time.gmtime(ms / 1000)
+            key = (
+                f"{args.prefix.strip('/')}/component={args.component}/"
+                f"date={time.strftime('%Y-%m-%d', now)}/hour={time.strftime('%H', now)}/"
+                f"{instance_id}-{ms}.parquet"
+            )
+            out_path = os.path.join(args.state_dir, f"batch-{ms}.parquet")
             try:
-                os.remove(out_path)
-            except OSError:
-                pass
-        dest = f"s3://{args.bucket}/{key}"
+                _WRITERS[args.writer](rows, out_path)
+                _upload(out_path, args.bucket, key, region)
+            finally:
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            written.append(f"s3://{args.bucket}/{key}")
+        else:
+            raise SystemExit(f"unknown destination {dest!r}")
 
-    # Persist offsets only after the write lands (at-least-once).
+    # Persist offsets only after ALL destinations wrote (at-least-once for each;
+    # a failure on any destination re-ships the window to all next time).
     for sp, st in pending_state.items():
         _write_state(sp, st)
-    print(f"exported {len(rows)} rows -> {dest}", file=sys.stderr)
+    print(f"exported {len(rows)} rows -> {', '.join(written)}", file=sys.stderr)
     return 0
 
 

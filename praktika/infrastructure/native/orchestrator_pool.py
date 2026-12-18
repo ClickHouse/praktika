@@ -295,20 +295,21 @@ class OrchestratorPool:
         # "cidb"): add the destination's IAM via LogExport, appended through
         # extra_iam_statements (spliced below).
         if self.ext.get("log_export"):
-            from .log_export import CIDB, S3_PARQUET, LogExport
+            from .log_export import LogExport, normalize_destinations
 
-            dest = CIDB if self.ext.get("log_export") == "cidb" else S3_PARQUET
             cidb_secret = (
                 getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
             ).strip()
-            extra_iam_statements = list(extra_iam_statements) + LogExport(
-                destination=dest,
-                deploy_mode="baked",
-                component=self.name,
-                files=["/var/log/praktika-controller.log"],
-                s3_bucket=artifact_bucket.split("/")[0] if artifact_bucket else "",
-                cidb_secret=cidb_secret,
-            ).iam_statements()
+            s3_bucket = artifact_bucket.split("/")[0] if artifact_bucket else ""
+            for dest in normalize_destinations(self.ext.get("log_export")):
+                extra_iam_statements = list(extra_iam_statements) + LogExport(
+                    destination=dest,
+                    deploy_mode="baked",
+                    component=self.name,
+                    files=["/var/log/praktika-controller.log"],
+                    s3_bucket=s3_bucket,
+                    cidb_secret=cidb_secret,
+                ).iam_statements()
 
         self.ec2_role = IAMRole.Config(
             name=self.ec2_role_name,
@@ -436,12 +437,13 @@ class OrchestratorPool:
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
         if self.ext.get("log_export"):
-            # Activates the baked praktika-log-exporter at boot. The tag value is
-            # the destination: "s3_parquet" (artifact-bucket Parquet, default) or
-            # "cidb" (insert into the CIDB ClickHouse next to `checks`).
-            dest = "cidb" if self.ext.get("log_export") == "cidb" else "s3_parquet"
-            runtime_tags["praktika_log_export"] = dest
-            if dest == "cidb":
+            # Activates the baked praktika-log-exporter at boot. The tag value is a
+            # comma-separated list of destinations ("s3_parquet", "cidb", or both).
+            from .log_export import normalize_destinations
+
+            dests = normalize_destinations(self.ext.get("log_export"))
+            runtime_tags["praktika_log_export"] = ",".join(dests)
+            if "cidb" in dests:
                 secret = (
                     getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
                 ).strip()
