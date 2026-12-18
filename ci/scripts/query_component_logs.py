@@ -39,7 +39,7 @@ Prereqs:
     python ci/scripts/query_component_logs.py --sql \
         "SELECT instance_id, count() FROM LOGS WHERE level='ERROR' GROUP BY instance_id"
 
---- Notebook / REPL ---
+--- REPL ---
     from ci.scripts.query_component_logs import query, df
     print(query("SELECT component, count() FROM LOGS GROUP BY component"))
     frame = df("SELECT ts, message FROM LOGS WHERE instance_id = 'i-...' ORDER BY ts")  # -> pandas
