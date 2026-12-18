@@ -115,8 +115,9 @@ parses them, writes Parquet with chDB, and uploads to
 `s3://<artifact-bucket>/component-logs/component=<pool>/date=<d>/hour=<h>/<instance>-<ms>.parquet`.
 
 Like the system-log streamer it is **baked into every image** (the shipper +
-chDB live in the base venv; the `praktika-log-shipper.service`/`.timer` are
-baked) and **tag-activated at boot** by the
+chDB live in a dedicated exporter venv, isolated from the job base venv; the
+`praktika-log-shipper.service`/`.timer` are baked) and **tag-activated at boot**
+by the
 `praktika-configure-cloudwatch-agent` script via the `praktika_datalake_logs`
 instance tag. It ships `/var/log/praktika-controller.log` (+
 `/var/log/praktika-system.log`) and runs **alongside** the CloudWatch streams,

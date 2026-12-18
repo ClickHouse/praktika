@@ -7,7 +7,7 @@ from praktika.infrastructure.iam_role import IAMRole
 from praktika.infrastructure.launch_template import LaunchTemplate
 
 from .configs import S3_PROXY_INSTANCE_PROFILE_NAME, S3_PROXY_ROLE_NAME
-from .log_sink import CHDB_DATALAKE, CLOUDWATCH, LogSink
+from .log_sink import CLOUDWATCH, LogSink
 from .user_data import s3_proxy_user_data
 
 
@@ -267,14 +267,15 @@ class S3Proxy:
 
     def _build_log_sink(self) -> LogSink:
         """Resolve the LogSink from the component's logging config. Backend
-        selection: explicit `log_backend` wins; otherwise `cloudwatch` iff a
-        `cloudwatch_log_group` was set, else the `chdb_datalake` default."""
+        selection: explicit `log_backend` wins; otherwise `cloudwatch` by default
+        (the proxy's Caddy access log carries Tailscale user identity + the URIs
+        they hit, so it stays on the durable, private CloudWatch trail unless a
+        project explicitly opts into `chdb_datalake` with a `datalake_bucket` —
+        ideally a private one, since the artifact bucket may be public-read)."""
         if self.log_backend:
             backend = self.log_backend
-        elif self.cloudwatch_log_group:
-            backend = CLOUDWATCH
         else:
-            backend = CHDB_DATALAKE
+            backend = CLOUDWATCH
         return LogSink(
             backend=backend,
             component="s3-proxy",

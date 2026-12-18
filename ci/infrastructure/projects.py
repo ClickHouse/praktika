@@ -15,10 +15,7 @@ _PRAKTIKA_PACKAGE_BASE_URL = (
 # build (not the moving head alias), so image builds are reproducible and the
 # `-base` pools exercise a pinned version; bump = AMI rebake. The "+" local-version
 # separator must be %2B in the URL (a literal "+" 403s on S3; pip decodes it).
-# TEST/branch base wheel: built from this branch so the baked base venv contains
-# the datalake log_shipper module (the frozen gf5d4986 wheel predates it). Re-pin
-# to a merged head wheel once PR #187 lands. See docs/releases.md.
-_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+logsink"
+_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+gf5d4986ffbf2"
 _BASE_VERSION_URL = _PRAKTIKA_BASE_VERSION.replace("+", "%2B")
 _PRAKTIKA_BASE_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/praktika-{_BASE_VERSION_URL}-py3-none-any.whl"
@@ -51,10 +48,6 @@ def _runtime_prebuilt_venvs():
                 "pytest-reportlog>=0.4.0",
                 "anthropic[bedrock]",
                 "ruff==0.15.21",
-                # chDB: the datalake log shipper's writer (parses logs -> Parquet).
-                # Baked here so the tag-activated shipper has it without a per-boot
-                # install across the fleet. See praktika.infrastructure.native.log_sink.
-                "chdb",
                 f"praktika[infrastructure] @ {_PRAKTIKA_BASE_WHL}",
             ],
             description="CI runtime venv",
@@ -87,7 +80,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv (_runtime_prebuilt_venvs) or the
     # controller component. All recipes share one version and bump together.
-    recipe_version = "1.2.1"
+    recipe_version = "1.2.2"
 
     # Full image recipe lives in ci/infrastructure/image_builder.py (project-owned,
     # not hidden in praktika). Baked base venv (_runtime_prebuilt_venvs) carries
