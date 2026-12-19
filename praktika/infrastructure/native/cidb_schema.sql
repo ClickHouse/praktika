@@ -36,3 +36,21 @@ CREATE TABLE IF NOT EXISTS default.checks
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
 ORDER BY check_start_time
 SETTINGS index_granularity = 8192;
+
+-- Component logs (runners, orchestrators, proxies) for the `cidb` LogExport
+-- destination — the same rows the S3-Parquet destination writes, so logs are
+-- queryable next to `checks` and grep-able by instance_id. One row per log line.
+CREATE TABLE IF NOT EXISTS default.component_logs
+(
+    `ts` DateTime64(3, 'UTC'),
+    `component` LowCardinality(String),
+    `instance_id` String,
+    `source` LowCardinality(String),
+    `level` LowCardinality(String),
+    `message` String,
+    `fields` String
+)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
+ORDER BY (component, instance_id, ts)
+TTL toDateTime(ts) + INTERVAL 90 DAY DELETE
+SETTINGS index_granularity = 8192;

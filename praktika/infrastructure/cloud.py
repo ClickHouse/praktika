@@ -930,15 +930,25 @@ class CloudInfrastructure:
                 # Storages are already namespaced above, so their names are final.
                 if not proxy.proxied_buckets:
                     proxy.proxied_buckets = [config.name for config in self.storages]
-                # Derive the CloudWatch log group (attribution trail) from the
-                # project slug unless set explicitly, mirroring the controller's
-                # /{project}/praktika-controller.
-                if not proxy.cloudwatch_log_group:
+                # Configure the log sink. The proxy defaults to the durable,
+                # private CloudWatch audit trail (the Caddy access log carries
+                # Tailscale user identity + URIs); derive its log group from the
+                # project slug unless set explicitly, mirroring
+                # /{project}/praktika-controller. Only when a project explicitly
+                # opts into s3_parquet do we fill the datalake bucket from the
+                # primary storage.
+                if proxy.log_destination in ("", "cloudwatch") and not proxy.cloudwatch_log_group:
                     proxy.cloudwatch_log_group = (
                         f"/{self._project_prefix()}/praktika-s3-proxy"
                     )
+                if (
+                    proxy.log_destination == "s3_parquet"
+                    and not proxy.s3_bucket
+                    and self.storages
+                ):
+                    proxy.s3_bucket = self.storages[0].name
                 # Re-derive the S3 IAM statement + user_data from the final
-                # hostname, bucket names, and log group.
+                # hostname, bucket names, and log sink.
                 proxy._refresh()
 
             if self.docker_proxy:

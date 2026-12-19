@@ -426,6 +426,34 @@ case "$(printf '%s' "${PRAKTIKA_SYSTEM_LOGS:-}" | tr '[:upper:]' '[:lower:]')" i
     systemctl disable --now praktika-system-logs || true
     ;;
 esac
+
+# The component log exporter is baked into every image but stays off unless the
+# pool opts in via the praktika_log_export instance tag, whose value is the
+# destination: "s3_parquet" (artifact-bucket Parquet under component-logs/,
+# default) or "cidb" (insert into the CIDB ClickHouse next to `checks`). It
+# exports /var/log/praktika-controller.log (+ praktika-system.log), grep-able by
+# instance_id, ALONGSIDE the CloudWatch streams. The dedicated exporter venv + the
+# systemd units are baked; here we only resolve the per-instance config and flip
+# the units on.
+PRAKTIKA_LOG_EXPORT=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export || true)
+PRAKTIKA_LOG_EXPORT=$(printf '%s' "${PRAKTIKA_LOG_EXPORT:-}" | tr '[:upper:]' '[:lower:]')
+case "$PRAKTIKA_LOG_EXPORT" in 1|true|yes|on|enabled) PRAKTIKA_LOG_EXPORT=s3_parquet ;; esac
+if [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && [ -x /opt/praktika/log-exporter/venv/bin/python ]; then
+  # Resolve the config for every destination (the exporter uses what each needs).
+  BUCKET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_artifact_bucket || true)
+  SECRET=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/tags/instance/praktika_log_export_cidb_secret || true)
+  mkdir -p /etc/praktika /var/lib/praktika-log-exporter
+  cat > /etc/praktika/log-exporter.env <<ENVEOF
+PRAKTIKA_LOG_EXPORT_DESTINATIONS=$PRAKTIKA_LOG_EXPORT
+PRAKTIKA_LOG_EXPORT_BUCKET=$BUCKET
+PRAKTIKA_LOG_EXPORT_CIDB_SECRET=$SECRET
+PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
+ENVEOF
+  systemctl enable --now praktika-log-exporter.timer || true
+else
+  [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && echo "praktika_log_export=$PRAKTIKA_LOG_EXPORT set but exporter venv missing; exporter not started" >&2
+  systemctl disable --now praktika-log-exporter.timer || true
+fi
 """
     )
     # Follow the journal for the reasons the controller process can die without
@@ -511,6 +539,10 @@ WantedBy=multi-user.target
             "/etc/systemd/system/praktika-system-logs.service",
             system_logs_unit,
         ),
+        # The datalake log-exporter units are baked by a SEPARATE component
+        # (_praktika_log_exporter_component) to keep this component under Image
+        # Builder's 16000-char limit; the configure script above enables them at
+        # boot via the praktika_log_export tag.
         "systemctl daemon-reload || true",
     ]
     return {
@@ -518,6 +550,108 @@ WantedBy=multi-user.target
         "platform": "Linux",
         "description": "Bake the Praktika controller service into the image",
         "commands": commands,
+    }
+
+
+def _praktika_log_exporter_src_component(name: str):
+    """Bake the self-contained ``log_exporter`` module as a standalone script (its
+    own component to stay under Image Builder's 16000-char-per-component limit).
+
+    Read from the installed praktika at render time, so it tracks the deployed
+    source and is pinned by the AMI — decoupled from the frozen base venv (the
+    module imports only stdlib + boto3 + chdb, nothing from the praktika package)."""
+    import base64
+    import gzip
+    import inspect
+
+    from praktika.infrastructure.native import log_exporter as _mod
+
+    src = inspect.getsource(_mod)
+    # gzip+base64 so the component stays well under Image Builder's 16000-char
+    # limit (same inlining trick as user_data_cidb's schema).
+    payload = base64.b64encode(gzip.compress(src.encode("utf-8"), mtime=0)).decode("ascii")
+    return {
+        "name": name,
+        "platform": "Linux",
+        "description": "Bake the Praktika log exporter module",
+        "commands": [
+            "mkdir -p /opt/praktika/log-exporter",
+            f"printf '%s' '{payload}' | base64 -d | gunzip "
+            "> /opt/praktika/log-exporter/log_exporter.py",
+        ],
+    }
+
+
+def _praktika_log_exporter_component(name: str):
+    """Bake a dedicated exporter venv (chDB + boto3, isolated from the frozen base
+    venv so the compatibility pool keeps its pinned version) and the tag-activated
+    systemd units.
+
+    Baked into every image but NOT enabled here; the controller component's
+    configure script activates them at boot when the praktika_log_export tag is
+    set, writing /etc/praktika/log-exporter.env (bucket, component). The exporter
+    parses /var/log/praktika-controller.log (+ system log) with chDB and writes
+    Parquet to the artifact bucket, grep-able by instance_id, alongside CloudWatch."""
+    # The destination (s3_parquet | cidb) + its config come from the
+    # EnvironmentFile the configure script writes at boot. ExecStart goes through
+    # `/bin/sh -c` with $$-escaped vars (systemd passes them literally; the shell
+    # expands from the env), so empty args (e.g. bucket in cidb mode) stay empty.
+    exec_start = (
+        "/bin/sh -c '"
+        "/opt/praktika/log-exporter/venv/bin/python "
+        "/opt/praktika/log-exporter/log_exporter.py "
+        '--destinations "$$PRAKTIKA_LOG_EXPORT_DESTINATIONS" '
+        '--component "$$PRAKTIKA_LOG_EXPORT_COMPONENT" '
+        '--bucket "$$PRAKTIKA_LOG_EXPORT_BUCKET" '
+        '--cidb-secret "$$PRAKTIKA_LOG_EXPORT_CIDB_SECRET" '
+        "--cidb-database default --cidb-table component_logs "
+        "--prefix component-logs --writer chdb "
+        "--state-dir /var/lib/praktika-log-exporter "
+        "--file /var/log/praktika-controller.log --file /var/log/praktika-system.log'"
+    )
+    service_unit = (
+        "[Unit]\n"
+        "Description=Praktika component log exporter (S3 Parquet / CIDB)\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "EnvironmentFile=/etc/praktika/log-exporter.env\n"
+        f"ExecStart={exec_start}\n"
+    )
+    timer_unit = """[Unit]
+Description=Run the praktika datalake log shipper periodically
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+    # No shutdown-flush unit: a reliable final flush before network teardown on a
+    # self-terminating runner is more moving parts than it is worth, so the last
+    # (<= flush interval) window may be lost on termination — a documented
+    # best-effort limitation (see log_exporter.py), not worked around here.
+    return {
+        "name": name,
+        "platform": "Linux",
+        "description": "Bake the Praktika log exporter venv + units into the image",
+        "commands": [
+            "mkdir -p /opt/praktika/log-exporter /etc/praktika /var/lib/praktika-log-exporter",
+            # Dedicated venv, isolated from the frozen base venv.
+            "python3 -m venv /opt/praktika/log-exporter/venv",
+            "/opt/praktika/log-exporter/venv/bin/pip install --quiet --upgrade pip",
+            "/opt/praktika/log-exporter/venv/bin/pip install --quiet chdb boto3",
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-exporter.service", service_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-exporter.timer", timer_unit
+            ),
+            "systemctl daemon-reload || true",
+        ],
     }
 
 
@@ -539,6 +673,14 @@ def _image_test_component(
         "systemctl cat praktika-controller",
         # Baked but intentionally not enabled at build time (tag-activated).
         "systemctl cat praktika-system-logs",
+        # Datalake log shipper: baked, tag-activated at boot (not enabled here).
+        "systemctl cat praktika-log-exporter.timer",
+        "systemctl cat praktika-log-exporter.service",
+        # The dedicated exporter venv must import chdb and the baked module must
+        # parse — independent of the base venv (so a no-venv recipe is unaffected).
+        "test -f /opt/praktika/log-exporter/log_exporter.py",
+        '/opt/praktika/log-exporter/venv/bin/python -c "import chdb"',
+        "/opt/praktika/log-exporter/venv/bin/python /opt/praktika/log-exporter/log_exporter.py --help",
         "test -x /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl",
         "aws --version",
         "git --version",
@@ -640,6 +782,8 @@ def build_awslinux_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_exporter_src_component("praktika-log-exporter-src"),
+            _praktika_log_exporter_component("praktika-log-exporter"),
             *(components or []),
         ],
         prebuilt_venvs=list(prebuilt_venvs or []),
@@ -691,6 +835,8 @@ def build_ubuntu_image(
                 host_packages=host_packages,
             ),
             _praktika_controller_component("praktika-controller"),
+            _praktika_log_exporter_src_component("praktika-log-exporter-src"),
+            _praktika_log_exporter_component("praktika-log-exporter"),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
                 with_docker=with_docker,

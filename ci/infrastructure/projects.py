@@ -80,7 +80,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv (_runtime_prebuilt_venvs) or the
     # controller component. All recipes share one version and bump together.
-    recipe_version = "1.1.3"
+    recipe_version = "1.2.4"
 
     # Full image recipe lives in ci/infrastructure/image_builder.py (project-owned,
     # not hidden in praktika). Baked base venv (_runtime_prebuilt_venvs) carries
@@ -198,6 +198,11 @@ def _runner_pool(
     untrusted: bool = False,
     runtime_source: str = ".",
     host_metrics: bool = False,
+    # Export the controller (+system) logs, grep-able by instance_id, alongside
+    # CloudWatch. Value = destination(s): True/"s3_parquet", "cidb", or a list for
+    # both. TEST: dual-export to S3 Parquet + CIDB to compare; dial back to True
+    # (S3 only) once settled. Needs the CIDB component_logs table applied first.
+    log_export=("s3_parquet", "cidb"),
 ):
     ext = dict(ext) if ext is not None else {}
     # Opt-in CPU/mem/disk metrics to the CWAgent namespace so a runner that dies
@@ -205,6 +210,8 @@ def _runner_pool(
     # its log stream. Off by default: custom metrics are billed per metric.
     if host_metrics:
         ext["host_metrics"] = True
+    if log_export:
+        ext["log_export"] = log_export
     # Pick the per-trust-tier S3 scopes (positive allow-lists; see the constants
     # above). Untrusted pr-* pools write their own PRs/ tier, trusted pools write
     # REFs/ — so an untrusted runner simply has no grant to write a trusted run's
@@ -389,6 +396,9 @@ _orchestrator_pool = Components.OrchestratorPool(
         # a silently killed controller (e.g. OOM) leaves a trace. See
         # praktika/docs/logging.md.
         "system_logs": True,
+        # Ship the orchestrator log to the artifact-bucket datalake as Parquet
+        # (chDB), grep-able by instance_id, alongside the CloudWatch streams.
+        "log_export": True,
         # Run the orchestrator on the checkout's Praktika (not the AMI-baked
         # version), so PR/branch changes to the engine are exercised in
         # orchestration too. The `-base` orchestrator stays pinned. See
@@ -434,6 +444,9 @@ _orchestrator_pool_base = Components.OrchestratorPool(
         "iam_statements": [_ORCHESTRATOR_BEDROCK_IAM_STATEMENT],
         # See praktika/docs/logging.md; captures OOM/kill traces for the controller.
         "system_logs": True,
+        # Ship the orchestrator log to the artifact-bucket datalake (chDB -> Parquet),
+        # grep-able by instance_id, alongside the CloudWatch streams.
+        "log_export": True,
         # This pool only runs the PR-event "PR Prev Version" (orchestrator_filter="base");
         # it has no push workflow. Empty list = the webhook Lambda rejects all push
         # events, so a main push isn't enqueued here only to match nothing and post a

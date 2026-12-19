@@ -589,6 +589,32 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
+            # Log export (opt-in via ext["log_export"] = True / "s3_parquet" /
+            # "cidb"): add the destination's IAM via LogExport so it matches the
+            # proxy's exactly. The on-box unit is baked into the AMI and
+            # tag-activated; this only adds the IAM.
+            if self.ext.get("log_export"):
+                from .log_export import LogExport, normalize_destinations
+
+                s3_bucket = (
+                    (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "")
+                    .strip()
+                    .split("/")[0]
+                )
+                cidb_secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                for dest in normalize_destinations(self.ext.get("log_export")):
+                    runner_statements.extend(
+                        LogExport(
+                            destination=dest,
+                            deploy_mode="baked",
+                            component=self.name,
+                            files=["/var/log/praktika-controller.log"],
+                            s3_bucket=s3_bucket,
+                            cidb_secret=cidb_secret,
+                        ).iam_statements()
+                    )
             self.ec2_role = IAMRole.Config(
                 name=f"{self.name}-role",
                 trust_service="ec2.amazonaws.com",
@@ -633,6 +659,20 @@ class RunnerPool:
             # next to its log stream. Opt-in: custom metrics are billed per
             # metric and the per-instance dimensions multiply across the fleet.
             runtime_tags["praktika_host_metrics"] = "1"
+        if self.ext.get("log_export"):
+            # Activates the baked praktika-log-exporter at boot. The tag value is a
+            # comma-separated list of destinations ("s3_parquet", "cidb", or both),
+            # exported grep-able by instance_id alongside the CloudWatch streams.
+            from .log_export import normalize_destinations
+
+            dests = normalize_destinations(self.ext.get("log_export"))
+            runtime_tags["praktika_log_export"] = ",".join(dests)
+            if "cidb" in dests:
+                secret = (
+                    getattr(Settings, "SECRET_CI_DB_CONNECTION", "") or ""
+                ).strip()
+                if secret:
+                    runtime_tags["praktika_log_export_cidb_secret"] = secret
         runtime_source = str(self.ext.get("runtime_source", "") or "").strip()
         if runtime_source:
             # Install Praktika at runtime from this path instead of using the
