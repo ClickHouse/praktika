@@ -44,6 +44,7 @@ def s3_proxy_user_data(
     proxied_buckets,
     praktika_wheel,
     log_export_block,
+    list_prefixes=(),
     max_debug_sessions=5,
 ):
     """Render the S3 report proxy bootstrap script.
@@ -64,6 +65,7 @@ def s3_proxy_user_data(
         "__TS_TAG__",
         "__TS_HOSTNAME__",
         "__PROXIED_BUCKETS__",
+        "__LIST_PREFIXES__",
         "__PRAKTIKA_WHL__",
         "__LOG_EXPORT_BLOCK__",
         "__MAX_DEBUG_SESSIONS__",
@@ -78,6 +80,7 @@ def s3_proxy_user_data(
         .replace("__TS_TAG__", tailscale_tag)
         .replace("__TS_HOSTNAME__", hostname)
         .replace("__PROXIED_BUCKETS__", " ".join(proxied_buckets))
+        .replace("__LIST_PREFIXES__", " ".join(list_prefixes))
         .replace("__PRAKTIKA_WHL__", praktika_wheel)
         # Spliced verbatim (the sink renders a full bash block or "").
         .replace("__LOG_EXPORT_BLOCK__", log_export_block)

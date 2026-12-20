@@ -84,6 +84,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Environment=PRAKTIKA_S3_PROXY_BUCKETS=__PROXIED_BUCKETS__
+Environment=PRAKTIKA_S3_PROXY_LIST_PREFIXES=__LIST_PREFIXES__
 Environment=AWS_DEFAULT_REGION=${REGION}
 ExecStart=/usr/bin/python3.13 -m praktika.infrastructure.native.s3_proxy_signer 127.0.0.1 8081
 Restart=always

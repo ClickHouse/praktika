@@ -83,6 +83,12 @@ class S3Proxy:
     # Buckets to serve. Empty => filled with every project Storage bucket by
     # CloudInfrastructure (after project namespacing) via set_proxied_buckets().
     proxied_buckets: List[str] = field(default_factory=list)
+    # Key prefixes the proxy will allow a ListObjectsV2 over (object GET/HEAD is
+    # always served; listing is otherwise refused). Defaults to the component-logs
+    # datalake so the tailnet can glob it with clickhouse-local / chDB, no AWS
+    # login — while reports/, PRs/ and the rest of each private bucket stay
+    # unlistable. Set to [] to keep the proxy object-only.
+    list_prefixes: List[str] = field(default_factory=lambda: ["component-logs/"])
     # Global cap on concurrent live-debug shell sessions the jump host (ttyd)
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
@@ -262,6 +268,7 @@ class S3Proxy:
             proxied_buckets=self.proxied_buckets,
             praktika_wheel=self.praktika_wheel,
             log_export_block=log_export_block,
+            list_prefixes=self.list_prefixes,
             max_debug_sessions=self.max_debug_sessions,
         )
 
