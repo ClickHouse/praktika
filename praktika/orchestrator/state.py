@@ -154,6 +154,20 @@ def _normalize_job_name_for_s3(name):
     return name.replace(" ", "_").replace("/", "_")
 
 
+def _host_ext(instance_id, pool):
+    """The ``ext["host"]`` object describing the machine that produced a Result:
+    its EC2 ``instance_id`` and ``pool`` (the runner pool / orchestrator pool,
+    which is also the box's component-logs component). Lets a report row link
+    straight to the datalake (``component=<pool> AND instance_id=<id>``).
+
+    Returns None when both are empty so nothing is stamped (e.g. local runs)."""
+    instance_id = (instance_id or "").strip()
+    pool = (pool or "").strip()
+    if not instance_id and not pool:
+        return None
+    return {"instance_id": instance_id, "pool": pool}
+
+
 def _build_check_output(result, rc, instance_id="", report_url="", pool="", rerun_count=0):
     """Render a job's Result as the ``output`` dict for a check-run
     completion. ``result`` is a ``praktika.Result`` reconstructed from the
@@ -563,6 +577,19 @@ class JobState:
             ext = {}
             pub["ext"] = ext
         ext["run_attempt"] = self.rerun_count + 1
+        # Stamp the runner that produced this job: instance_id + pool (the job's
+        # runs_on, which is also the runner's component-logs component). Projected
+        # here — the single, resume-safe point report rows are built — from the
+        # JobState rather than mutating the runner's raw result, exactly like
+        # run_attempt above. The completion payload carries instance_id but no
+        # pool, so runs_on (the orchestrator's authoritative routing target, same
+        # value _build_check_output surfaces) is the pool source.
+        host = _host_ext(
+            self.runner_instance_id,
+            ", ".join(self.job.runs_on) if self.job.runs_on else "",
+        )
+        if host:
+            ext["host"] = host
         return pub
 
     @property
@@ -1688,6 +1715,18 @@ class WorkflowState:
                 running_rows.append(_r)
 
             top_ext = {}
+            # Stamp the orchestrator that produced this top-level report: its
+            # instance_id + pool. PRAKTIKA_POOL is the orchestrator pool, which is
+            # also its component-logs component, so a reader can jump from the
+            # report to the datalake (component=<pool> AND instance_id=<id>). Both
+            # are exported into the controller process env by the controller
+            # launcher; empty on a local run, in which case nothing is stamped.
+            orch_host = _host_ext(
+                os.environ.get("INSTANCE_ID", ""),
+                os.environ.get("PRAKTIKA_POOL", ""),
+            )
+            if orch_host:
+                top_ext["host"] = orch_host
             # Point the top-level "Run" link at this workflow's own GitHub check
             # run. self._run_id IS the top-level check-run id whenever checks are
             # posted (set from CheckRun.start in _orchestrate_single); without a
