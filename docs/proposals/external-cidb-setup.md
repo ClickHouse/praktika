@@ -56,25 +56,41 @@ Notes:
 
 ## 2. Insert user
 
-A dedicated, INSERT-only user for this project's exporter. Choose one of:
-
-**2a. Password auth (used in *direct* mode, and by the proxy in *proxy* mode).**
+A dedicated, INSERT-only user per project, scoped to that project's one table — least
+privilege, and what keeps a shared DB isolated (`praktika_writer` can't touch `amber_checks`).
 
 ```sql
-CREATE USER IF NOT EXISTS praktika_writer IDENTIFIED BY '<STRONG_PASSWORD>';
-GRANT INSERT ON praktika_checks TO praktika_writer;
--- optional, only if the stats-link UI reads this table:
--- GRANT SELECT ON praktika_checks TO praktika_writer;
+CREATE USER IF NOT EXISTS praktika_writer
+  IDENTIFIED WITH sha256_password BY '<STRONG_PASSWORD>'
+  -- lock to where inserts actually originate:
+  --   proxy mode  -> the S3Proxy egress IP/CIDR
+  --   direct mode -> the VPC NAT egress CIDR
+  -- On ClickHouse Cloud, set the IP Access List on the service and use HOST ANY instead.
+  HOST IP '<proxy_or_nat_egress_cidr>';
+
+GRANT INSERT ON praktika_checks TO praktika_writer;   -- the ONLY grant
 ```
 
-Keep the grant scoped to the one table so a shared DB stays isolated per project.
+Rules:
+- Grant **only** `INSERT` on the one table. No `SELECT`/`CREATE`/`ALTER`/`DROP`, never `WITH GRANT OPTION`, never `GRANT ... ON *.*`.
+- **Do not put the writer in a `readonly` profile.** `readonly=1` blocks `INSERT`; `readonly=2`
+  allows DML but forbids the per-query settings the exporter sends (`date_time_input_format=best_effort`,
+  `send_logs_level=warning`) → the insert is rejected. Least privilege here comes from the grant, not `readonly`.
 
-**2b. (optional) read-only user** for dashboards / the test-case stats links, if you
-expose them off the external table:
+Optional hardening:
+- Quota to contain a runaway runner:
+  `CREATE QUOTA praktika_writer_q FOR INTERVAL 1 hour MAX query_inserts = 100000, errors = 1000 TO praktika_writer;`
+- Settings profile capping `max_memory_usage` / `max_execution_time`.
+- **TLS client-cert auth** instead of a password (`IDENTIFIED WITH ssl_certificate CN 'praktika-proxy'`) —
+  attractive in proxy mode: no shared secret at all, the proxy presents a cert. More setup; password is the default.
+
+**Read-only user** — the proxy injects this one for **tailnet** requests (dashboards / ad-hoc queries),
+while `praktika_writer` is injected only for VPC/SG requests (see §3). A `readonly` profile is fine here:
 
 ```sql
-CREATE USER IF NOT EXISTS praktika_reader IDENTIFIED BY '<STRONG_PASSWORD>';
+CREATE USER IF NOT EXISTS praktika_reader IDENTIFIED WITH sha256_password BY '<STRONG_PASSWORD>';
 GRANT SELECT ON praktika_checks TO praktika_reader;
+-- optionally grant SELECT on all <slug>_checks for a shared analytics reader.
 ```
 
 ## 3. Wiring the insert path (filled when creds arrive)
@@ -82,12 +98,16 @@ GRANT SELECT ON praktika_checks TO praktika_reader;
 The exporter reads one JSON connection blob `{"url", "user", "password"}` (same shape as
 the internal CIDB secret). Two modes:
 
-### Proxy mode (default, passwordless for runners)
-- The **external** blob — `{"url":"https://<external-ch-host>:8443","user":"praktika_writer","password":"<pw>"}` —
-  lives in an SSM param readable **only by the S3Proxy instance role**. `<<TODO: fill when you send creds>>`.
-- The S3Proxy gains a ClickHouse forward route (VPC-internal listener, SG ingress from the runner SG) that
-  injects those `X-ClickHouse-User`/`X-ClickHouse-Key` headers and forwards the `INSERT … FORMAT JSONEachRow`.
-- The **runner** blob points at the proxy with **no** secret:
+### Proxy mode (default, passwordless for runners) — read via tailnet, write via SG
+- The proxy holds **two** external blobs in SSM, readable **only by the S3Proxy instance role**
+  (`<<TODO: fill when you send creds>>`):
+  - writer `{"url":"https://<external-ch-host>:8443","user":"praktika_writer","password":"<pw>"}`
+  - reader `{"url":"https://<external-ch-host>:8443","user":"praktika_reader","password":"<pw>"}`
+- The S3Proxy runs **two** ClickHouse forward routes that both forward `INSERT`/`SELECT … FORMAT …`
+  to the external host, injecting `X-ClickHouse-User`/`X-ClickHouse-Key`, but choosing the user by ingress:
+  - **tailnet site** (`tailscale serve :443`) → injects **reader** (SELECT-only).
+  - **VPC-internal site** (private IP, SG ingress from the runner SG) → injects **writer** (INSERT-only).
+- The **runner** blob points at the VPC site with **no** secret:
   `{"url":"http://<proxy-private-ip-or-dns>:<port>/external-cidb","user":null,"password":null}`.
 
 ### Direct mode (opt-in, runners hold the secret)

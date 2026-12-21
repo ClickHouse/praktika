@@ -58,6 +58,15 @@ The S3Proxy box is the obvious credential-holder: it is already a long-lived, se
 - The runner's `external_cidb` connection blob points `url` at the proxy and carries **no** user/password — so `cidb.py`'s auth model is unchanged (it already omits the header when the field is falsy). Minimal diff.
 - **Reachability:** today the proxy only listens on `tailscale serve :443` (tailnet) and Caddy `:8080` (loopback). Runners are VPC EC2, not on the tailnet. So this needs a **VPC-internal listener** on the proxy (bind the forward route to the private IP / a dedicated port) plus a security-group ingress from the runner SG. That's the real new infra.
 
+**Read via tailnet, write via SG — enforced by credential injection, not HTTP method.** The two
+ingress paths are already separate listeners, so split privilege by *which upstream CH user the proxy
+injects* (you can't use GET/HEAD here — a ClickHouse SELECT and INSERT are both POST):
+
+- **Tailnet site** (`tailscale serve :443`) injects the **reader** user (SELECT-only) — for dashboards / ad-hoc queries, matching the existing "tailnet = read-only" posture of the S3 proxy.
+- **VPC-internal site** (private IP, SG ingress from the runner SG only) injects the **writer** user (INSERT-only).
+
+Three independent layers enforce it: (1) network — a tailnet client can't reach the writer listener (not in the runner SG, wrong interface); (2) credential — the writer password lives only in the VPC site's config, so a tailnet request can never carry it; (3) ClickHouse grants — reader = SELECT-only, writer = INSERT-only, so the DB rejects a mismatched op even if a listener were reached. Both connections egress from the proxy IP, so the external users' `HOST IP` lock still holds. Cost: provision **two** external users (reader + writer) instead of one.
+
 **Direct-write mode (opt-in).** A project can instead provide the external secret to the runners and have them insert directly, skipping the proxy. This needs no new code — the `external_cidb` destination just reads a connection blob whose `url`/`user`/`password` point at the external CH, and `cidb.py` already sends the auth headers when present. So `external_cidb` has two configurations: *proxy* (blob points at the S3Proxy, no secret on the runner — default, passwordless) and *direct* (blob carries the real external secret, delivered to runners via the normal SSM secret path). Same exporter, same table, same schema; only the connection blob differs. Direct mode trades passwordless-ness for not depending on the proxy.
 
 **Trade-off to accept or reject:** routing every result insert through a single-instance proxy makes it a throughput/availability dependency. Results volume is modest (per-job + one usage row) and inserts already *silently skip* when the connection is unavailable, so a few-minute ASG self-heal = some lost rows (at-least-once is not promised for results today anyway). I'd document this as a known limitation rather than add buffering.
