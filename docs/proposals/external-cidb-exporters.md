@@ -92,8 +92,7 @@ Fresh external table `<slug>_checks`, so we rename for praktika's own vocabulary
 | `error_fingerprint` (new) | `failure_fingerprint` | your call |
 | `test_context_raw` | `raw_text` | raw text / `info` of the result — not only failures |
 | `report_url` | `report_url` | keep |
-| `pull_request_url` | `pr_url` | consistent with `pr_number` |
-| `commit_url` | `commit_url` | keep |
+| `pull_request_url` + `commit_url` | `change_url` | one URL for the tested change — PR URL if a PR, else the commit URL |
 | `task_url` | **(dropped)** | GHA job URL, meaningless for the native engine |
 | `base_ref` / `head_ref` | `base_ref` / `head_ref` | keep (head_ref = tested branch) |
 | `base_repo` / `head_repo` | `base_repo` / `head_repo` | keep |
@@ -126,8 +125,7 @@ CREATE TABLE IF NOT EXISTS <db>.<slug>_checks
     `failure_fingerprint`  String,                      -- NEW: hash of normalized failure
     `raw_text`             String,                      -- was test_context_raw (raw text / info)
     `report_url`           String,
-    `pr_url`               String,
-    `commit_url`           String,
+    `change_url`           String,                      -- PR url if a PR, else commit url
     `base_ref`             String,
     `base_repo`            String,
     `head_ref`             String,
