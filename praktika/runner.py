@@ -1361,10 +1361,14 @@ class Runner:
                     if stats_exporter is None and exporter.supports_stats_link():
                         stats_exporter = exporter
                 except Exception as ex:
+                    # Best-effort: a down/misconfigured result-export destination
+                    # must not fail the job — one of several destinations may be
+                    # unavailable (e.g. external DB not yet provisioned).
                     traceback.print_exc()
-                    error = f"Failed to insert data into [{exporter.label}], exception [{ex}]"
-                    print(f"ERROR: {error}")
-                    env.add_workflow_error(error)
+                    print(
+                        f"WARNING: failed to insert results into [{exporter.label}], "
+                        f"exception [{ex}]"
+                    )
 
             try:
                 test_cases_result = result.get_sub_result_by_name(
@@ -1382,9 +1386,10 @@ class Runner:
                     result.dump()
             except Exception as ex:
                 traceback.print_exc()
-                error = f"Failed to set CIDB label for test cases, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+                print(
+                    f"WARNING: failed to set CIDB label for test cases, "
+                    f"exception [{ex}]"
+                )
 
         result.dump()
 

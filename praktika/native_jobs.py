@@ -559,46 +559,33 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         )
 
     def _check_db(workflow):
+        # Informational / best-effort: result export is observability, so a
+        # down or not-yet-provisioned destination is reported here but never
+        # fails workflow generation (the per-job inserts are best-effort too).
         from .result_export import build_result_exporters
 
         stop_watch = Utils.Stopwatch()
-        checks = []
+        lines = []
         for exporter in build_result_exporters(workflow):
-            ok_cfg, _ = exporter.is_configured()
+            ok_cfg, note = exporter.is_configured()
             if not ok_cfg:
-                # Destination selected but not wired up — skip, don't fail.
+                lines.append(f"[{exporter.label}]: skipped — {note}")
                 continue
-            sw = Utils.Stopwatch()
             try:
                 res, info = exporter.check()
-                status = Result.Status.OK if res else Result.Status.FAIL
-            except Exception:
-                tb = traceback.format_exc()
-                print(tb)
-                status = Result.Status.ERROR
-                info = f"Failed to check CI DB:\n{tb}"
-            checks.append(
-                Result(
-                    name=f"[{exporter.label}]",
-                    status=status,
-                    start_time=sw.start_time,
-                    duration=sw.duration,
-                    info=info,
+                suffix = f" — {info}" if info and not res else ""
+                lines.append(
+                    f"[{exporter.label}]: {'OK' if res else 'UNAVAILABLE'}{suffix}"
                 )
-            )
-        if not checks:
-            return Result(
-                name="Check CI DB",
-                status=Result.Status.OK,
-                start_time=stop_watch.start_time,
-                duration=stop_watch.duration,
-                info="no configured result-export destinations",
-            )
-        return Result.create_from(
+            except Exception as ex:
+                print(traceback.format_exc())
+                lines.append(f"[{exporter.label}]: UNAVAILABLE — {ex}")
+        return Result(
             name="Check CI DB",
-            results=checks,
-            stopwatch=stop_watch,
-            with_info_from_results=True,
+            status=Result.Status.OK,
+            start_time=stop_watch.start_time,
+            duration=stop_watch.duration,
+            info="\n".join(lines) or "no configured result-export destinations",
         )
 
     print(f"Start [{job_name}], workflow [{workflow.name}]")

@@ -98,7 +98,16 @@ GRANT SELECT ON praktika_checks TO praktika_reader;
 The exporter reads one JSON connection blob `{"url", "user", "password"}` (same shape as
 the internal CIDB secret). Two modes:
 
-### Proxy mode (default, passwordless for runners) — read via tailnet, write via SG
+### Direct mode as wired for praktika (today)
+- The external connection blob is in SSM as `praktika-cidb-external-connection` (SecureString):
+  `{"url":"https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com","user":"praktika_writer","password":"<set-me>"}`.
+  The password is currently a `TBD` placeholder — set the real one with
+  `aws ssm put-parameter --name praktika-cidb-external-connection --type SecureString --overwrite --value '<blob>'`.
+- The staging DB still needs the `praktika_checks` table + the `praktika_writer` user (§1/§2 above).
+- `ci/settings/settings.py` fans out to it via `ResultExport(EXTERNAL_CIDB, secret="praktika-cidb-external-connection", database="default", table="praktika_checks")`.
+- Export is best-effort, so until the password/table are set the external insert just logs a warning.
+
+### Proxy mode (passwordless for runners) — read via tailnet, write via SG
 - The proxy holds **two** external blobs in SSM, readable **only by the S3Proxy instance role**
   (`<<TODO: fill when you send creds>>`):
   - writer `{"url":"https://<external-ch-host>:8443","user":"praktika_writer","password":"<pw>"}`

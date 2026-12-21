@@ -36,6 +36,13 @@ All three write the same :class:`ResultRecord` schema
 (``docs/proposals/external-cidb-exporters.md``).
 """
 
+# Deferred annotations + lazy heavy imports: this module is imported by
+# ci/settings during early praktika package init (for the ResultExport config +
+# destination constants), before praktika.Job/Workflow exist. The row builders
+# and exporters import _Environment / Info / Result / Settings / Utils lazily
+# inside their functions, so importing this module never triggers that cycle.
+from __future__ import annotations
+
 import dataclasses
 import hashlib
 import json
@@ -43,13 +50,11 @@ import os
 import re
 import tempfile
 import urllib.parse
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
-from ._environment import _Environment
-from .info import Info
-from .result import Result
-from .settings import Settings
-from .utils import Utils
+if TYPE_CHECKING:
+    # Type-only; the runtime imports are lazy inside functions (see note above).
+    from .result import Result
 
 # Destination string constants. Plain strings so a project's Settings can name a
 # destination without importing this module.
@@ -163,6 +168,8 @@ def failure_fingerprint(status, text: str) -> str:
     failures. Empty for non-failing rows or empty text. Normalisation strips
     volatile tokens (hex/uuids/addresses, then digits) and collapses whitespace.
     Deliberately simple — the column is advisory, not a key."""
+    from .result import Result
+
     if status not in (Result.Status.FAIL, Result.Status.ERROR):
         return ""
     if not text:
@@ -179,7 +186,10 @@ def failure_fingerprint(status, text: str) -> str:
 def build_result_rows(result: Result, result_name_for_cidb: str) -> List[dict]:
     """Map a job ``Result`` (job row + its nested test-case rows) to
     :class:`ResultRecord` dicts."""
+    from ._environment import _Environment
     from .cidb import CIDB
+    from .info import Info
+    from .utils import Utils
 
     env = _Environment.get()
     instance_type = ",".join(
@@ -239,6 +249,8 @@ def build_workflow_usage_row(usage: dict) -> Optional[dict]:
     """Map the workflow-usage aggregates to a single :class:`ResultRecord` dict
     (the synthetic summary row), or ``None`` when there is nothing to write."""
     from .cidb import CIDB
+    from .info import Info
+    from .utils import Utils
 
     attributes = CIDB.build_usage_attributes(**usage)
     if not attributes:
@@ -334,6 +346,8 @@ class CIDBExporter(ResultExporter):
     def _secret_name(self) -> str:
         # Empty config secret falls back to the internal connection, so a bare
         # enable_cidb=True keeps working with no RESULT_EXPORT set.
+        from .settings import Settings
+
         return self.config.secret or Settings.SECRET_CI_DB_CONNECTION or ""
 
     def _database(self) -> Optional[str]:
@@ -383,6 +397,8 @@ class CIDBExporter(ResultExporter):
     def get_stats_link(self, test_case_result: Result, job, env) -> str:
         if self._client is None:
             return ""
+        from .settings import Settings
+
         return self._client.get_link_to_test_case_statistics(
             test_case_result.name,
             failure_patterns=Settings.TEST_FAILURE_PATTERNS,
@@ -440,7 +456,9 @@ class S3ParquetResultExporter(ResultExporter):
     def _write_and_upload(self, rows: List[dict], kind: str) -> None:
         if not rows:
             return
+        from ._environment import _Environment
         from .s3 import S3
+        from .utils import Utils
 
         env = _Environment.get()
         # Hive-partitioned, immutable key. One object per (job, instance, ms).
@@ -521,6 +539,8 @@ def _resolve_factory(destination: str):
 def configured_result_export() -> List[ResultExport]:
     """The project's selected destination configs. Defaults to a single internal
     CIDB so a bare ``enable_cidb=True`` keeps today's behaviour."""
+    from .settings import Settings
+
     configs = normalize_result_export(getattr(Settings, "RESULT_EXPORT", None))
     return configs or [ResultExport(CIDB)]
 
