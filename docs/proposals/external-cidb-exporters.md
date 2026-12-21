@@ -90,7 +90,7 @@ Fresh external table `<slug>_checks`, so we rename for praktika's own vocabulary
 | `test_duration_ms` | `test_duration_ms` | keep |
 | `check_start_time` | `started_at` | generic, unambiguous |
 | `error_fingerprint` (new) | `failure_fingerprint` | your call |
-| `test_context_raw` | `failure_text` | it's the raw failure context of the leaf |
+| `test_context_raw` | `raw_text` | raw text / `info` of the result — not only failures |
 | `report_url` | `report_url` | keep |
 | `pull_request_url` | `pr_url` | consistent with `pr_number` |
 | `commit_url` | `commit_url` | keep |
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS <db>.<slug>_checks
     `test_duration_ms`     UInt64,
     `started_at`           DateTime,                    -- was check_start_time
     `failure_fingerprint`  String,                      -- NEW: hash of normalized failure
-    `failure_text`         String,                      -- was test_context_raw
+    `raw_text`             String,                      -- was test_context_raw (raw text / info)
     `report_url`           String,
     `pr_url`               String,
     `commit_url`           String,
