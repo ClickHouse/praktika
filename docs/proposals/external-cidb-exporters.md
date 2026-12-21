@@ -25,7 +25,7 @@ Destinations (string constants, list-valued for fan-out):
 
 | destination | transport | connection | table | schema |
 |---|---|---|---|---|
-| `cidb` | HTTP POST direct (today) | internal `SECRET_CI_DB_CONNECTION`, passwordless by network | `CI_DB_TABLE_NAME` (`checks`) | current `TableRecord` |
+| `cidb` | HTTP POST direct | internal `SECRET_CI_DB_CONNECTION`, passwordless by network | `praktika_checks` (refined default) | `ResultRecord` (refined) |
 | `external_cidb` | HTTP POST **through S3Proxy** (default) *or* direct from the runner (opt-in) | proxy URL (no secret) **or** a runner-provided external secret | `<slug>_checks` | **refined** schema (§3) |
 | `s3_parquet` | drop Parquet to the artifact bucket (instance role) | none (instance role) | datalake path | refined schema |
 | `legacy_cidb` | HTTP POST direct | internal (reuses `SECRET_CI_DB_CONNECTION` / `CI_DB_*`) | `checks` | **legacy** GHA-era schema (`check_*`/`test_context_raw`, legacy status strings) — for repos that still own that table (clickhouse-private) |
@@ -44,7 +44,7 @@ RESULT_EXPORT = [
 ```
 
 - Each destination owns its **row builder**, so "db 2 with custom schema" is just another entry — no shared-schema constraint.
-- The per-job insert (`runner.py`), the usage row (`orchestrator/state.py`), and the "Check CI DB" precheck all iterate the configured exporters instead of hard-calling `CIDB`.
+- The per-job insert (`runner.py`) and the usage row (`orchestrator/state.py`) iterate the configured exporters instead of hard-calling `CIDB`. Export is **best-effort**: a down/misconfigured destination logs a warning, it does not fail the job (there is no "Check CI DB" precheck — dropped in favour of the warnings).
 
 ### Custom schema per exporter (`Result` → `ResultExporter`)
 
@@ -54,7 +54,6 @@ The seam lets a new exporter define its **own** mapping from a praktika `Result`
 class ResultExporter:
     destination: str
     def is_configured(self) -> tuple[bool, str]: ...   # skip cleanly if unwired
-    def check(self) -> tuple[bool, str]: ...           # precheck smoke test
     def export_job_result(self, result, result_name_for_cidb): ...  # job + leaf rows
     def export_workflow_usage(self, usage: dict): ...  # the single usage row
 ```

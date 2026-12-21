@@ -558,35 +558,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             fail_fast=True,
         )
 
-    def _check_db(workflow):
-        # Informational / best-effort: result export is observability, so a
-        # down or not-yet-provisioned destination is reported here but never
-        # fails workflow generation (the per-job inserts are best-effort too).
-        from .result_export import build_result_exporters
-
-        stop_watch = Utils.Stopwatch()
-        lines = []
-        for exporter in build_result_exporters(workflow):
-            ok_cfg, note = exporter.is_configured()
-            if not ok_cfg:
-                lines.append(f"[{exporter.label}]: skipped — {note}")
-                continue
-            try:
-                res, info = exporter.check()
-                suffix = f" — {info}" if info and not res else ""
-                lines.append(
-                    f"[{exporter.label}]: {'OK' if res else 'UNAVAILABLE'}{suffix}"
-                )
-            except Exception as ex:
-                print(traceback.format_exc())
-                lines.append(f"[{exporter.label}]: UNAVAILABLE — {ex}")
-        return Result(
-            name="Check CI DB",
-            status=Result.Status.OK,
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info="\n".join(lines) or "no configured result-export destinations",
-        )
 
     print(f"Start [{job_name}], workflow [{workflow.name}]")
     files = []
@@ -753,10 +724,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             results.append(result_)
         else:
             print("NOTE: Skipping yaml-up-to-date check (PRAKTIKA_TEST_ACTIVE=1)")
-
-    if results[-1].is_ok() and workflow.enable_cidb and not Info().is_local_run:
-        result_ = _check_db(workflow)
-        results.append(result_)
 
     # read object from fs after .pre_hooks as some users's custom data may be added there
     workflow_config = RunConfig.from_fs(workflow.name)

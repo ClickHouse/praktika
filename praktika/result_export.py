@@ -314,9 +314,6 @@ class ResultExporter:
         destination is selected but not wired up, so the caller skips cleanly."""
         return True, ""
 
-    def check(self) -> Tuple[bool, str]:
-        raise NotImplementedError
-
     def export_job_result(self, result: Result, result_name_for_cidb: str) -> None:
         raise NotImplementedError
 
@@ -350,11 +347,16 @@ class CIDBExporter(ResultExporter):
 
         return self.config.secret or Settings.SECRET_CI_DB_CONNECTION or ""
 
+    # Default refined table. CI_DB_TABLE_NAME now names the LEGACY `checks`
+    # table (written by legacy_cidb), so the refined `cidb` backend must NOT
+    # fall back to it — it defaults to `praktika_checks`.
+    default_table = "praktika_checks"
+
     def _database(self) -> Optional[str]:
         return self.config.database or None  # None => Settings.CI_DB_DB_NAME
 
     def _table(self) -> Optional[str]:
-        return self.config.table or None  # None => Settings.CI_DB_TABLE_NAME
+        return self.config.table or self.default_table
 
     def is_configured(self) -> Tuple[bool, str]:
         if not self._secret_name():
@@ -375,9 +377,6 @@ class CIDBExporter(ResultExporter):
             database=self._database(),
             table=self._table(),
         )
-
-    def check(self) -> Tuple[bool, str]:
-        return self._connect().check()
 
     def export_job_result(self, result: Result, result_name_for_cidb: str) -> None:
         rows = build_result_rows(result, result_name_for_cidb)
@@ -449,10 +448,6 @@ class S3ParquetResultExporter(ResultExporter):
             )
         return True, ""
 
-    def check(self) -> Tuple[bool, str]:
-        # No server to ping; the instance role is validated on first PUT.
-        return True, ""
-
     def _write_and_upload(self, rows: List[dict], kind: str) -> None:
         if not rows:
             return
@@ -489,11 +484,27 @@ class S3ParquetResultExporter(ResultExporter):
         self._write_and_upload([row] if row else [], "usage")
 
 
+# chDB is baked into the component-log exporter's isolated venv on praktika
+# AMIs, not the runner/orchestrator runtime venv. Try an in-process import first
+# (works wherever chDB is on the path); otherwise shell out to that venv's python.
+_LOG_EXPORTER_PY = "/opt/praktika/log-exporter/venv/bin/python3"
+
+_CHDB_CONVERT = (
+    "import sys, chdb\n"
+    "ndjson, out, schema = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+    "sql = \"SELECT * FROM file('%s','JSONEachRow','%s')\" % (ndjson, schema)\n"
+    "r = chdb.query(sql, 'Parquet')\n"
+    "data = r.bytes() if hasattr(r, 'bytes') else bytes(r)\n"
+    "open(out, 'wb').write(data)\n"
+)
+
+
 def _write_parquet_chdb(rows: List[dict], out_path: str) -> None:
-    """Write ``rows`` (ResultRecord dicts) to a Parquet file via chDB — the same
-    tool the component-log exporter uses. ``attributes`` is serialised to a JSON
-    string so the whole row is a flat object chDB reads as JSONEachRow."""
-    import chdb  # installed on the box (baked AMI / LogExport chdb block)
+    """Write ``rows`` (ResultRecord dicts) to a Parquet file via chDB.
+    ``attributes`` is serialised to a JSON string so the whole row is a flat
+    object chDB reads as JSONEachRow. Uses an in-process ``import chdb`` when
+    available, else the baked log-exporter venv as a subprocess."""
+    import subprocess
 
     ndjson_path = out_path + ".ndjson"
     with open(ndjson_path, "w") as f:
@@ -502,10 +513,23 @@ def _write_parquet_chdb(rows: List[dict], out_path: str) -> None:
             f.write(json.dumps(r) + "\n")
     sql = f"SELECT * FROM file('{ndjson_path}', 'JSONEachRow', '{_PARQUET_SCHEMA}')"
     try:
-        result = chdb.query(sql, "Parquet")
-        data = result.bytes() if hasattr(result, "bytes") else bytes(result)
-        with open(out_path, "wb") as f:
-            f.write(data)
+        try:
+            import chdb
+
+            result = chdb.query(sql, "Parquet")
+            data = result.bytes() if hasattr(result, "bytes") else bytes(result)
+            with open(out_path, "wb") as f:
+                f.write(data)
+        except ImportError:
+            if not os.path.exists(_LOG_EXPORTER_PY):
+                raise RuntimeError(
+                    "chdb is not importable and the log-exporter venv "
+                    f"[{_LOG_EXPORTER_PY}] is absent — cannot write Parquet"
+                )
+            subprocess.run(
+                [_LOG_EXPORTER_PY, "-c", _CHDB_CONVERT, ndjson_path, out_path, _PARQUET_SCHEMA],
+                check=True,
+            )
     finally:
         try:
             os.remove(ndjson_path)

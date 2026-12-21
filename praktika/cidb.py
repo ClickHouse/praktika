@@ -112,8 +112,9 @@ class CIDB:
         # Basic sanitization for SQL string literals
         tn = (test_name or "").replace("'", "''")
         jn = (job_name or "").replace("'", "''") if job_name else None
-        # Prefer configured table name if available, fall back to default
-        table = Settings.CI_DB_TABLE_NAME or "checks"
+        # Query the table this client writes to (e.g. the refined
+        # `praktika_checks`), not the global CI_DB_TABLE_NAME (the legacy table).
+        table = self.table or Settings.CI_DB_TABLE_NAME or "checks"
         # Column names default to the refined schema; the legacy backend passes
         # its own map so the same query shape serves the old `checks` table.
         cols = columns or {}

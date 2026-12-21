@@ -199,6 +199,9 @@ class LegacyCIDBExporter(CIDBExporter):
     the stats link from :class:`CIDBExporter`; only the rows differ."""
 
     destination = LEGACY_CIDB
+    # Legacy writes the `checks` table; fall back to CI_DB_TABLE_NAME (not the
+    # refined `praktika_checks` default of the base CIDBExporter).
+    default_table = None
 
     def export_job_result(self, result: Result, result_name_for_cidb: str) -> None:
         rows = build_legacy_rows(result, result_name_for_cidb)
