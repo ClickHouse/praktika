@@ -4,37 +4,45 @@
 
 CREATE DATABASE IF NOT EXISTS default;
 
+-- Result-export schema (praktika/result_export.py ResultRecord). Praktika-native
+-- vocabulary (job/stage/test), native status strings, run_attempt a column,
+-- change_url merging pr/commit url, attributes last. See
+-- docs/proposals/external-cidb-exporters.md. The external `praktika_checks`
+-- table shares this schema (docs/proposals/external-cidb-setup.md).
+-- NOTE: IF NOT EXISTS means a schema change needs the live table dropped/migrated.
 CREATE TABLE IF NOT EXISTS default.checks
 (
-    `pull_request_number` UInt32,
-    `commit_sha` LowCardinality(String),
-    `check_name` LowCardinality(String),
-    `check_status` LowCardinality(String),
-    `check_duration_ms` UInt64,
-    `check_start_time` DateTime,
+    `pr_number` UInt32,
+    `sha` LowCardinality(String),
+    `workflow_name` LowCardinality(String),
+    `run_attempt` UInt32,
+    `job_name` LowCardinality(String),
+    `stage_name` LowCardinality(String),
     `test_name` LowCardinality(String),
+    `job_status` LowCardinality(String),
     `test_status` LowCardinality(String),
+    `job_duration_ms` UInt64,
     `test_duration_ms` UInt64,
+    `started_at` DateTime,
+    `failure_fingerprint` String,
+    `raw_text` String,
     `report_url` String,
-    `pull_request_url` String,
-    `commit_url` String,
-    `task_url` String,
+    `change_url` String,
     `base_ref` String,
     `base_repo` String,
     `head_ref` String,
     `head_repo` String,
-    `test_context_raw` String,
     `instance_type` LowCardinality(String),
     `instance_id` String,
-    `workflow_name` LowCardinality(String),
-    `extensions` JSON
+    `schema_version` UInt16,
+    `attributes` JSON
 )
 -- Keeper path uses {shard}/{database}/{table} (not {uuid}) because the
 -- {uuid} macro requires ON CLUSTER or the Replicated database engine in
 -- recent ClickHouse versions; see UNKNOWN_TABLE/BAD_ARGUMENTS error from
 -- 26.x. {database}/{table} are auto-set per-table and stable across recreates.
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
-ORDER BY check_start_time
+ORDER BY (started_at, job_name)
 SETTINGS index_granularity = 8192;
 
 -- Component logs (runners, orchestrators, proxies) for the `cidb` LogExport

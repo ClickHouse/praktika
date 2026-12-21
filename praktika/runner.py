@@ -1456,15 +1456,17 @@ class Runner:
             workflow_result = None
             if not native_report:
                 workflow_result = Result.from_fs(workflow.name)
-            if is_final_job and ci_db and not native_report:
+            if is_final_job and workflow.enable_cidb and not native_report:
                 # run after HtmlRunnerHooks.post_run(), when the workflow Result
                 # has up-to-date storage/compute/pipeline-utilization data. All
                 # three are written as a single workflow-level summary row into
-                # the `attributes` JSON column.
+                # the `attributes` JSON column, to each configured exporter.
                 # Highest per-job attempt in the pipeline (1-based; 1 = no job was
                 # re-run). Marks a usage row whose storage/compute totals reflect
                 # re-run attempts rather than a single clean pass — the
                 # orchestrator stamps each job's attempt into its result ext.
+                from .result_export import build_result_exporters
+
                 max_run_attempt = max(
                     (
                         int((r.ext or {}).get("run_attempt") or 1)
@@ -1472,7 +1474,7 @@ class Runner:
                     ),
                     default=1,
                 )
-                ci_db.insert_workflow_usage(
+                usage = dict(
                     pipeline_utilization=PipelineUtilization.from_dict(
                         workflow_result.ext.get("pipeline_utilization", {})
                     ),
@@ -1488,6 +1490,18 @@ class Runner:
                     workflow_status=workflow_result.status,
                     run_attempt=max_run_attempt,
                 )
+                for exporter in build_result_exporters(workflow):
+                    ok, note = exporter.is_configured()
+                    if not ok:
+                        print(note)
+                        continue
+                    try:
+                        exporter.export_workflow_usage(usage)
+                    except Exception as e:
+                        print(
+                            f"ERROR: Failed to insert workflow usage into "
+                            f"[{exporter.label}]: {e}"
+                        )
 
         # On the native path the orchestrator posts the summary comment
         # (run_native_finalizers); off it, the runner does, per the original

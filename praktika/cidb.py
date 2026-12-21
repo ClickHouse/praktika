@@ -1,12 +1,7 @@
-import copy
-import dataclasses
 import json
 import time
 import urllib
 from typing import List, Optional
-
-from ._environment import _Environment
-from .info import Info
 
 from .result import Result
 from .settings import Settings
@@ -22,65 +17,10 @@ class CIDBTimeoutError(RuntimeError):
 
 
 class CIDB:
-    _STATUS_TO_CIDB = {
-        Result.Status.OK: "success",
-        Result.Status.FAIL: "failure",
-        Result.Status.ERROR: "error",
-        Result.Status.SKIPPED: "skipped",
-        Result.Status.PENDING: "pending",
-        Result.Status.RUNNING: "running",
-        Result.Status.DROPPED: "dropped",
-        Result.Status.UNKNOWN: "failure",
-        Result.Status.XFAIL: "success",
-        Result.Status.XPASS: "failure",
-    }
-
-    @classmethod
-    def convert_status(cls, status: str) -> str:
-        """Map Result.Status value to legacy CIDB check_status string."""
-        # An empty status is allowed for synthetic rows (e.g. the workflow-level
-        # metrics summary row, which is not a real check).
-        if not status:
-            return ""
-        legacy = cls._STATUS_TO_CIDB.get(status)
-        if legacy is not None:
-            return legacy
-        # Already a legacy string — pass through for idempotency
-        assert (
-            status in cls._STATUS_TO_CIDB.values()
-        ), f"Invalid status [{status}] for CIDB check_status"
-        return status
-
-    @dataclasses.dataclass
-    class TableRecord:
-        pull_request_number: int
-        commit_sha: str
-        workflow_name: str
-        commit_url: str
-        check_name: str
-        check_status: str
-        check_duration_ms: int
-        check_start_time: int
-        report_url: str
-        pull_request_url: str
-        base_ref: str
-        base_repo: str
-        head_ref: str
-        head_repo: str
-        task_url: str
-        instance_type: str
-        instance_id: str
-        test_name: str
-        test_status: str
-        test_duration_ms: Optional[int]
-        test_context_raw: str
-        # Structured metrics for the `attributes` JSON column: per-job host
-        # utilization on job rows, workflow-level usage on the summary row.
-        attributes: dict = dataclasses.field(default_factory=dict)
-
-        def __post_init__(self):
-            # Transparently convert Result.Status values to legacy CIDB strings
-            self.check_status = CIDB.convert_status(self.check_status)
+    """ClickHouse-over-HTTP transport for result export. The row schema and
+    per-destination routing live in ``praktika.result_export``; this class only
+    POSTs rows (``insert_rows``), runs reads (``query`` / ``check``) and builds
+    the test-case statistics link + shared metric attributes."""
 
     def __init__(
         self,
@@ -185,10 +125,10 @@ class CIDB:
 
         # Build failure pattern filter line
         if matched_pattern:
-            failure_filter = f"    AND test_context_raw LIKE '%{matched_pattern}%'"
+            failure_filter = f"    AND raw_text LIKE '%{matched_pattern}%'"
         else:
             # Add commented placeholder for manual editing
-            failure_filter = "    -- AND test_context_raw LIKE '%pattern%'  -- uncomment and edit to filter by failure pattern"
+            failure_filter = "    -- AND raw_text LIKE '%pattern%'  -- uncomment and edit to filter by failure pattern"
 
         # Build PR filter based on pr_base_branches parameter
         if pr_base_branches:
@@ -199,25 +139,23 @@ class CIDB:
             ]
             branches_list = ", ".join(f"'{branch}'" for branch in sanitized_branches)
             # Include both main branch runs and PRs targeting any of the specified base branches
-            pr_filter = (
-                f"    AND (pull_request_number = 0 OR base_ref IN ({branches_list}))"
-            )
+            pr_filter = f"    AND (pr_number = 0 OR base_ref IN ({branches_list}))"
         else:
             # Only include main branch runs
-            pr_filter = "    AND pull_request_number = 0"
+            pr_filter = "    AND pr_number = 0"
 
         query = f"""\
 WITH
     90 AS interval_days
 SELECT
-    toStartOfDay(check_start_time) AS day,
+    toStartOfDay(started_at) AS day,
     count() AS failures,
-    groupUniqArray(pull_request_number) AS prs,
+    groupUniqArray(pr_number) AS prs,
     any(report_url) AS report_url
 FROM {table}
-WHERE (now() - toIntervalDay(interval_days)) <= check_start_time
+WHERE (now() - toIntervalDay(interval_days)) <= started_at
     AND test_name = '{tn}'
-    -- AND check_name = '{jn}'
+    -- AND job_name = '{jn}'
     AND test_status IN ('FAIL', 'ERROR')
 {pr_filter}
 {failure_filter}
@@ -294,16 +232,16 @@ ORDER BY day DESC
         run_attempt: int = 1,
     ) -> dict:
         """Assemble the workflow-level ``attributes`` JSON payload (pipeline /
-        storage / compute usage). Shared by the internal ``insert_workflow_usage``
-        and the external result exporter so both carry identical usage data."""
+        storage / compute usage). Shared by every result-export backend so they
+        all carry identical usage data on the summary row."""
         attributes: dict = {}
         if workflow_status:
-            # This is a synthetic metrics row, so the canonical check_status is
-            # left empty (it must not be mistaken for the workflow's own status).
-            # The real workflow status is carried here instead.
-            attributes["pipeline_status"] = cls.convert_status(workflow_status)
+            # The summary row's job_status is left empty (it must not be mistaken
+            # for the workflow's own status). The real workflow status — a
+            # praktika-native Result.Status string — is carried here instead.
+            attributes["pipeline_status"] = workflow_status
         if start_time:
-            # Actual pipeline start (first job), unlike the row's check_start_time
+            # Actual pipeline start (first job), unlike the row's started_at
             # which is stamped when this final job writes the summary.
             attributes["pipeline_start_time"] = Utils.timestamp_to_str(start_time)
         if duration_s is not None:
@@ -335,68 +273,6 @@ ORDER BY day DESC
                 for runner_str, usage in compute_usage.runners_usage.items()
             }
         return attributes
-
-    @classmethod
-    def json_data_generator(cls, result: Result, result_name_for_cidb):
-        """Generates JSON data records for the result and its test cases."""
-        env = _Environment.get()
-
-        # Job-level usage attributes: host metrics plus the attempt this row came
-        # from (1-based; 1 = first run), so a consumer can tell a re-run's row
-        # from the original job's. Written only for re-runs to keep clean rows lean.
-        job_attributes = cls._host_usage_attributes(result.ext.get("metrics"))
-        if env.RUN_ATTEMPT > 1:
-            job_attributes["run_attempt"] = env.RUN_ATTEMPT
-
-        # Create the base record
-        base_record = cls.TableRecord(
-            pull_request_number=env.PR_NUMBER,
-            commit_sha=env.SHA,
-            workflow_name=env.WORKFLOW_NAME,
-            commit_url=env.COMMIT_URL,
-            check_name=result.name,
-            check_status=result.status,
-            check_duration_ms=int(result.duration * 1000) if result.duration else None,
-            check_start_time=Utils.timestamp_to_str(result.start_time),
-            report_url=Info().get_job_report_url(),
-            pull_request_url=env.CHANGE_URL,
-            base_ref=env.BASE_BRANCH,
-            base_repo=env.REPOSITORY,
-            head_ref=env.BRANCH,
-            head_repo=env.FORK_NAME,
-            task_url=Info().get_job_url(),
-            instance_type=",".join(
-                filter(None, [env.INSTANCE_TYPE, env.INSTANCE_LIFE_CYCLE])
-            ),
-            instance_id=env.INSTANCE_ID,
-            test_name="",
-            test_status="",
-            test_duration_ms=None,
-            test_context_raw=result.info,
-            attributes=job_attributes,
-        )
-        yield json.dumps(dataclasses.asdict(base_record))
-
-        test_cases_result = cls._get_sub_result_with_test_cases(
-            result, result_name_for_cidb
-        )
-        if test_cases_result:
-            for result_ in test_cases_result.results:
-                record = copy.copy(base_record)
-                # Host usage is a job-level metric; keep it only on the job row.
-                record.attributes = {}
-                record.test_name = result_.name
-                record.report_url = (
-                    record.report_url
-                    + f"&name_1={urllib.parse.quote(result.name, safe='')}"
-                )
-                if result_.start_time:
-                    record.check_start_time = Utils.timestamp_to_str(result_.start_time)
-                record.test_status = result_.status
-                if result_.duration:
-                    record.test_duration_ms = int(result_.duration * 1000)
-                record.test_context_raw = result_.info
-                yield json.dumps(dataclasses.asdict(record))
 
     def _post_with_retries(self, params, data, timeout, retries, what):
         """POST to CI DB, backing off progressively on transport errors and on
@@ -503,84 +379,6 @@ ORDER BY day DESC
         )
         print(response.text)
         print(f"INFO: {len(jsons)} rows inserted into CIDB")
-
-    def insert(self, result: Result, result_name_for_cidb=""):
-        jsons = []
-        for json_str in self.json_data_generator(result, result_name_for_cidb):
-            jsons.append(json_str)
-        self.insert_rows(jsons)
-        return self
-
-    def insert_workflow_usage(
-        self,
-        pipeline_utilization: Optional[PipelineUtilization] = None,
-        storage_usage: Optional[StorageUsage] = None,
-        compute_usage: Optional[ComputeUsage] = None,
-        job_counts: Optional[dict] = None,
-        start_time: Optional[float] = None,
-        duration_s: Optional[float] = None,
-        workflow_status: str = "",
-        run_attempt: int = 1,
-    ):
-        """Write a single workflow-level summary row carrying pipeline
-        utilization, storage and compute usage in the ``attributes`` JSON
-        column. Called once from the final (Finish workflow) job.
-
-        ``job_counts`` is a ``{bucket: count}`` breakdown of the pipeline's
-        jobs by status (e.g. ``total``/``success``/``failed``/``skipped``),
-        written as ``pipeline_<bucket>_jobs``. Note this is distinct from
-        ``pipeline_jobs`` below, which counts only the jobs substantial enough
-        to qualify for the utilization KPI.
-
-        ``run_attempt`` is the highest per-job attempt in the run (1-based); when
-        greater than 1 it is written as ``pipeline_max_run_attempt`` so a consumer
-        can tell a clean run's usage from one whose totals were affected by re-runs.
-
-        Replaces the older ``insert_storage_usage``/``insert_compute_usage``,
-        which encoded these numbers into the ``check_duration_ms``/``test_*``
-        columns in a way inconsistent with their schema meaning."""
-        info = Info()
-        attributes = self.build_usage_attributes(
-            pipeline_utilization=pipeline_utilization,
-            storage_usage=storage_usage,
-            compute_usage=compute_usage,
-            job_counts=job_counts,
-            start_time=start_time,
-            duration_s=duration_s,
-            workflow_status=workflow_status,
-            run_attempt=run_attempt,
-        )
-        if not attributes:
-            print("NOTE: no workflow usage data to insert into CIDB")
-            return self
-        record = self.TableRecord(
-            pull_request_number=info.pr_number,
-            commit_sha=info.sha,
-            workflow_name=info.workflow_name,
-            commit_url=info.commit_url,
-            check_name=info.workflow_name,
-            check_status="",
-            check_duration_ms=0,
-            check_start_time=Utils.timestamp_to_str(Utils.timestamp()),
-            report_url=info.get_report_url(),
-            pull_request_url=info.change_url,
-            base_ref=info.base_branch,
-            base_repo=info.repo_name,
-            head_ref=info.git_branch,
-            head_repo=info.fork_name,
-            task_url="",
-            instance_type=",".join(
-                filter(None, [info.instance_type, info.instance_lifecycle])
-            ),
-            instance_id=info.instance_id,
-            test_name="",
-            test_status="",
-            test_duration_ms=0,
-            test_context_raw="",
-            attributes=attributes,
-        )
-        self.insert_rows([json.dumps(dataclasses.asdict(record))])
-        return self
 
     def check(self):
         # Create a session object

@@ -253,15 +253,8 @@ class _Settings:
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
 
-    # Result-export destinations to fan out to: a list of
-    # ``praktika.result_export.ResultExport`` configs, each owning its own
-    # connection secret / database / table / schema (so several external DBs,
-    # even with different schemas, can coexist). None keeps the single-
-    # destination default — the internal CIDB, reusing SECRET_CI_DB_CONNECTION /
-    # CI_DB_* above. Gated overall by the per-workflow Workflow.Config.enable_cidb.
-    # See docs/proposals/external-cidb-exporters.md. Typed loosely here to avoid
-    # importing result_export (which imports Settings); projects build the
-    # configs: RESULT_EXPORT = [ResultExport("cidb"), ResultExport("external_cidb", ...)].
+    # Result-export destinations: a list of praktika.result_export.ResultExport
+    # configs. None => a single internal CIDB. See ResultExport / ResultExporter.
     RESULT_EXPORT: Optional[List] = None
 
     KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
