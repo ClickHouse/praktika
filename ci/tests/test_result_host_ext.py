@@ -1,8 +1,10 @@
 """Tests for stamping the host (instance_id + pool) into a Result's ext:
 the `_host_ext` helper, the job-level projection in JobState.published_result,
 and the top-level projection in publish_report's top_ext."""
+import json
 import types
 
+import praktika.orchestrator.state as state_mod
 from praktika.orchestrator.state import JobState, JobStatus, _host_ext
 from test_rerun_state import _make_state, _FakeS3
 
@@ -13,12 +15,13 @@ def _job(name, runs_on):
     )
 
 
-def _js(result, runner_instance_id, runs_on, rerun_count=0):
+def _js(result, runner_instance_id, runs_on, rerun_count=0, workflow_state=None):
     js = JobState.__new__(JobState)
     js.job = _job("A", runs_on)
     js.result = result
     js.runner_instance_id = runner_instance_id
     js.rerun_count = rerun_count
+    js._workflow_state = workflow_state  # None => effective_pool uses own runs_on
     return js
 
 
@@ -51,14 +54,35 @@ def test_published_result_stamps_host():
     assert pub["ext"]["run_attempt"] == 1
 
 
-def test_published_result_joins_multiple_runs_on():
+def test_effective_pool_skips_self_hosted_label():
+    # The pool is the first MEANINGFUL runs_on label, matching dispatch's
+    # _queue_for_runs_on (self-hosted is a GH runner-group label, not a pool).
     js = _js(
         {"name": "A", "status": "success"},
         runner_instance_id="i-0abc123",
-        runs_on=["style-check", "arm"],
+        runs_on=["self-hosted", "arm-small"],
     )
-    pub = js.published_result()
-    assert pub["ext"]["host"]["pool"] == "style-check, arm"
+    assert js.effective_pool() == "arm-small"
+    assert js.published_result()["ext"]["host"]["pool"] == "arm-small"
+
+
+def test_effective_pool_uses_chain_effective_route():
+    # A job-chain member runs on the chain's effective pool, not its own runs_on.
+    ws = types.SimpleNamespace(
+        workflow=types.SimpleNamespace(
+            job_chain_head_name=lambda name: "HEAD",
+            get_job_chain=lambda head: ["HEAD", "A"],  # len > 1 => chained
+            job_chain_effective_runs_on=lambda head: ["bedrock-pool"],
+        )
+    )
+    js = _js(
+        {"name": "A", "status": "success"},
+        runner_instance_id="i-0abc123",
+        runs_on=["arm-small"],  # the member's own label, overridden by the chain
+        workflow_state=ws,
+    )
+    assert js.effective_pool() == "bedrock-pool"
+    assert js.published_result()["ext"]["host"]["pool"] == "bedrock-pool"
 
 
 def test_published_result_no_host_without_instance_or_pool():
@@ -116,7 +140,8 @@ def _publish_and_capture_top_ext(monkeypatch):
 
 def test_publish_report_stamps_orchestrator_host(monkeypatch):
     monkeypatch.setenv("INSTANCE_ID", "i-orch123")
-    monkeypatch.setenv("PRAKTIKA_POOL", "workflow-orchestrator")
+    # pool comes from the praktika_pool IMDS tag (via _orchestrator_pool), not env.
+    monkeypatch.setattr(state_mod, "_orchestrator_pool", lambda: "workflow-orchestrator")
     top_ext = _publish_and_capture_top_ext(monkeypatch)
     assert top_ext["host"] == {
         "instance_id": "i-orch123",
@@ -125,8 +150,83 @@ def test_publish_report_stamps_orchestrator_host(monkeypatch):
 
 
 def test_publish_report_no_host_on_local_run(monkeypatch):
-    # Local run: neither env is set -> no host object stamped on the top summary.
+    # Local run: no instance id, IMDS unreachable (pool "") -> nothing stamped.
     monkeypatch.delenv("INSTANCE_ID", raising=False)
-    monkeypatch.delenv("PRAKTIKA_POOL", raising=False)
+    monkeypatch.setattr(state_mod, "_orchestrator_pool", lambda: "")
     top_ext = _publish_and_capture_top_ext(monkeypatch)
     assert "host" not in top_ext
+
+
+def test_orchestrator_pool_strips_project_slug(monkeypatch):
+    # The praktika_pool tag is slug-namespaced; _orchestrator_pool strips the
+    # project slug so it matches the un-namespaced job-level pool (runs_on).
+    monkeypatch.setattr(state_mod, "_ORCHESTRATOR_POOL", "")  # reset the cache
+    monkeypatch.setattr(state_mod, "_imds", lambda path, **kw: "praktika-workflow-orchestrator")
+    monkeypatch.setenv("PRAKTIKA_PROJECT_SLUG", "praktika")
+    assert state_mod._orchestrator_pool() == "workflow-orchestrator"
+
+
+def test_orchestrator_pool_no_slug_passthrough(monkeypatch):
+    # Tag not prefixed with the slug -> returned verbatim.
+    monkeypatch.setattr(state_mod, "_ORCHESTRATOR_POOL", "")
+    monkeypatch.setattr(state_mod, "_imds", lambda path, **kw: "workflow-orchestrator")
+    monkeypatch.setenv("PRAKTIKA_PROJECT_SLUG", "praktika")
+    assert state_mod._orchestrator_pool() == "workflow-orchestrator"
+
+
+def test_orchestrator_pool_empty_when_imds_unavailable(monkeypatch):
+    monkeypatch.setattr(state_mod, "_ORCHESTRATOR_POOL", "")
+    monkeypatch.setattr(state_mod, "_imds", lambda path, **kw: "")
+    assert state_mod._orchestrator_pool() == ""
+
+
+def test_orchestrator_pool_is_cached(monkeypatch):
+    # Resolved once: a second call does not hit IMDS again.
+    monkeypatch.setattr(state_mod, "_ORCHESTRATOR_POOL", "")
+    calls = []
+
+    def _fake_imds(path, **kw):
+        calls.append(path)
+        return "praktika-arm-small"
+
+    monkeypatch.setattr(state_mod, "_imds", _fake_imds)
+    monkeypatch.setenv("PRAKTIKA_PROJECT_SLUG", "praktika")
+    assert state_mod._orchestrator_pool() == "arm-small"
+    assert state_mod._orchestrator_pool() == "arm-small"
+    assert len(calls) == 1
+
+
+def _read_snapshot(s3):
+    for (_bucket, key), body in s3.store.items():
+        if key.endswith("state.json"):
+            return json.loads(body)
+    raise AssertionError("save_snapshot wrote no state.json")
+
+
+def test_runner_instance_id_survives_snapshot_resume(monkeypatch):
+    # Resume round-trip: the runner that produced a terminal job must survive a
+    # save_snapshot -> seed_from_snapshot cycle, so re-publishing untouched
+    # completed jobs on resume keeps host.instance_id (the log-lookup key).
+    s3 = _FakeS3()
+    a = _make_state(s3, {"A": JobStatus.SUCCESS})
+    a.jobs["A"].runner_instance_id = "i-keep"
+    a.save_snapshot()
+
+    snap = _read_snapshot(s3)
+    assert snap["jobs"]["A"]["runner_instance_id"] == "i-keep"
+
+    # A fresh orchestrator resumes; runner_instance_id starts None.
+    b = _make_state(s3, {"A": JobStatus.SUCCESS})
+    b.jobs["A"].runner_instance_id = None
+    # Terminal jobs reload their Result from final.json; stub that S3 read.
+    monkeypatch.setattr(
+        type(b),
+        "_load_job_result_from_s3",
+        lambda self, name: {"name": name, "status": "success"},
+    )
+    b.seed_from_snapshot(snap)
+
+    assert b.jobs["A"].runner_instance_id == "i-keep"
+    assert (
+        b.jobs["A"].published_result()["ext"]["host"]["instance_id"] == "i-keep"
+    )
