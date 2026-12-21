@@ -18,7 +18,6 @@ from urllib.parse import unquote, urlparse
 
 from ._environment import _Environment
 from .artifact import Artifact
-from .cidb import CIDB
 from .digest import Digest
 from .docker import (  # noqa: F401  - re-exported: the pull policy moved to docker.py
     _IMAGE_PULL_RETRIES,
@@ -1343,48 +1342,41 @@ class Runner:
         if env.TRACEBACKS:
             result.set_info("===\n" + "---\n".join(env.TRACEBACKS))
 
-        ci_db = None
-        if workflow.enable_cidb and not Settings.SECRET_CI_DB_CONNECTION:
-            # Clear, non-fatal message instead of a cryptic
-            # "Failed to find secret []" from get_secret("").
-            print(
-                "NOTE: CIDB is enabled but Settings.SECRET_CI_DB_CONNECTION is "
-                "not set — skipping CIDB insert."
-            )
-        elif workflow.enable_cidb:
-            print("Insert results to CIDB")
-            try:
-                conn_secret = workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION)
-                assert conn_secret
-                ci_db = CIDB.from_connection_secret(conn_secret.get_value()).insert(
-                    result, result_name_for_cidb=job.result_name_for_cidb
-                )
-            except Exception as ex:
-                traceback.print_exc()
-                error = f"Failed to insert data into CI DB, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+        # The exporter that inserted the job rows and can build the per-test
+        # statistics link (the internal CIDB today); None if none did.
+        stats_exporter = None
+        if workflow.enable_cidb:
+            from .result_export import build_result_exporters
+
+            for exporter in build_result_exporters(workflow):
+                ok, note = exporter.is_configured()
+                if not ok:
+                    # Clear, non-fatal message instead of a cryptic
+                    # "Failed to find secret []" from get_secret("").
+                    print(note)
+                    continue
+                print(f"Insert results to [{exporter.label}]")
+                try:
+                    exporter.export_job_result(result, job.result_name_for_cidb)
+                    if stats_exporter is None and exporter.supports_stats_link():
+                        stats_exporter = exporter
+                except Exception as ex:
+                    traceback.print_exc()
+                    error = f"Failed to insert data into [{exporter.label}], exception [{ex}]"
+                    print(f"ERROR: {error}")
+                    env.add_workflow_error(error)
 
             try:
                 test_cases_result = result.get_sub_result_by_name(
                     name=job.result_name_for_cidb
                 )
-                if test_cases_result and not test_cases_result.is_ok() and ci_db:
+                if test_cases_result and not test_cases_result.is_ok() and stats_exporter:
                     for test_case_result in test_cases_result.results:
                         if not test_case_result.is_ok():
                             test_case_result.set_label(
                                 Result.Label.CIDB,
-                                link=ci_db.get_link_to_test_case_statistics(
-                                    test_case_result.name,
-                                    failure_patterns=Settings.TEST_FAILURE_PATTERNS,
-                                    test_output=test_case_result.info,
-                                    url=Settings.CI_DB_READ_URL,
-                                    user=Settings.CI_DB_READ_USER,
-                                    job_name=job.name,
-                                    pr_base_branches=[
-                                        env.BASE_BRANCH,
-                                        Settings.MAIN_BRANCH,
-                                    ],
+                                link=stats_exporter.get_stats_link(
+                                    test_case_result, job, env
                                 ),
                             )
                     result.dump()

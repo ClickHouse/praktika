@@ -29,25 +29,38 @@ Destinations (string constants, list-valued for fan-out):
 | `external_cidb` | HTTP POST **through S3Proxy** (default) *or* direct from the runner (opt-in) | proxy URL (no secret) **or** a runner-provided external secret | `<slug>_checks` | **refined** schema (§3) |
 | `s3_parquet` | drop Parquet to the artifact bucket (instance role) | none (instance role) | datalake path | refined schema |
 
-- Selection follows the log-export convention: a project opt-in normalised by a `normalize_destinations()` helper accepting `True` / a string / a list. `enable_cidb=True` stays valid and means `["cidb"]` (back-compat); `result_export=["cidb","external_cidb"]` fans out.
-- Each destination owns its **row builder**, so "db 2 with custom schema" is just another entry with its own `TableRecord` variant — no shared-schema constraint.
+- Selection is a **list of per-destination config objects** on `Settings.RESULT_EXPORT` — each `ResultExport(destination, secret, database, table, label)` owns its own connection and target, so two external DBs (even with different schemas) coexist with **no shared global knob**. `None` defaults to a single internal `ResultExport("cidb")` reusing `SECRET_CI_DB_CONNECTION` / `CI_DB_*`, so a bare `enable_cidb=True` is unchanged. `enable_cidb` stays the per-workflow master gate.
+
+```python
+from praktika.result_export import ResultExport, CIDB, EXTERNAL_CIDB
+RESULT_EXPORT = [
+    ResultExport(CIDB),
+    ResultExport(EXTERNAL_CIDB, secret="praktika-ext-cidb",
+                 database="default", table="praktika_checks"),
+    ResultExport(EXTERNAL_CIDB, secret="analytics-cidb",   # a second external DB
+                 database="analytics", table="praktika_results"),
+]
+```
+
+- Each destination owns its **row builder**, so "db 2 with custom schema" is just another entry — no shared-schema constraint.
 - The per-job insert (`runner.py`), the usage row (`orchestrator/state.py`), and the "Check CI DB" precheck all iterate the configured exporters instead of hard-calling `CIDB`.
 
 ### Custom schema per exporter (`Result` → `ResultExporter`)
 
-The seam must let a new exporter define its **own** mapping from a praktika `Result` to rows, not just reuse `checks`. Concretely, a `ResultExporter` exposes:
+The seam lets a new exporter define its **own** mapping from a praktika `Result` to rows, not just reuse `checks`. A `ResultExporter` (built from a `ResultExport` config) exposes:
 
 ```python
-class ResultExporter(Protocol):
-    name: str
-    def rows_for_job(self, result: Result) -> list[dict]: ...      # per-job + nested leaves
-    def rows_for_workflow_usage(self, summary) -> list[dict]: ...   # the single usage row
-    def write(self, rows: list[dict]) -> None: ...                  # transport (HTTP / Parquet / …)
+class ResultExporter:
+    destination: str
+    def is_configured(self) -> tuple[bool, str]: ...   # skip cleanly if unwired
+    def check(self) -> tuple[bool, str]: ...           # precheck smoke test
+    def export_job_result(self, result, result_name_for_cidb): ...  # job + leaf rows
+    def export_workflow_usage(self, usage: dict): ...  # the single usage row
 ```
 
-`rows_for_*` is the schema: `cidb` keeps today's `TableRecord`; `external_cidb` uses the refined one (§3); a future "db 2" ships its own builder and target table with zero changes to the call sites. The call sites only ever do `for e in exporters: e.write(e.rows_for_job(result))`.
+`cidb` keeps today's `TableRecord`; `external_cidb` emits the refined `ExternalTableRecord` (§3); a future "db 2" subclasses with its own builder + target. The `CIDB` HTTP client is reused as the transport (now carrying per-instance `database`/`table`), and the shared usage-attributes assembly lives in `CIDB.build_usage_attributes`.
 
-Open sub-question for review: keep `enable_cidb` as the gate and add a project-wide `Settings.RESULT_EXPORT` list for *which* destinations (my lean — matches "project-wide knobs live in `_Settings`"), vs. moving the whole thing onto `Workflow.Config`. I recommend: `enable_cidb` stays the per-workflow on/off; `Settings.RESULT_EXPORT` (default `["cidb"]`) picks destinations; per-destination connection/table are Settings too.
+Resolved: `enable_cidb` (per-workflow) stays the master on/off gate; `Settings.RESULT_EXPORT` is the project-wide list of `ResultExport` configs picking destinations and carrying their own connection/table. Default `None` → a single internal `cidb`, so existing projects are unchanged.
 
 ## §1 — Passwordless external CIDB via S3Proxy  ← the one decision I need
 
@@ -78,7 +91,7 @@ Three independent layers enforce it: (1) network — a tailnet client can't reac
 
 ## §2 — Table-name prefix for shared DBs
 
-`CI_DB_TABLE_NAME` already allows an arbitrary table, and `insert_rows(table=…)` already lets specific jobs target other tables. So the prefix is just the `external_cidb` destination's configured table = `<slug>_checks`, where `<slug>` is the project slug already used for the component-logs datalake (`component=praktika-…`). The workflow-usage row stays in the same table (it's an ordinary row with empty `check_status`), so one `<slug>_checks` table per project in a shared DB. No new knob beyond the per-destination table value; projects set `praktika_checks` in `ci/settings/settings.py`.
+`CI_DB_TABLE_NAME` already allows an arbitrary table, and `insert_rows(table=…)` already lets specific jobs target other tables. So the prefix is just the `external_cidb` destination's configured table = `<slug>_checks`, where `<slug>` is the project slug already used for the component-logs datalake (`component=praktika-…`). The workflow-usage row stays in the same table (it's an ordinary row with empty `job_status`), so one `<slug>_checks` table per project in a shared DB. No new knob beyond the per-destination `table` on the `ResultExport` config; a project sets `table="praktika_checks"` there.
 
 ## §3 — Refined schema for the external table
 

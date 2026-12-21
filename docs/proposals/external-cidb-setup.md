@@ -114,8 +114,17 @@ the internal CIDB secret). Two modes:
 - The **runner** blob is the external blob itself (carries `praktika_writer` + password), delivered via the
   normal per-project SSM secret path. No proxy involved.
 
-Project opt-in (once the exporter framework lands): set the `external_cidb` destination + its table
-(`praktika_checks`) and connection-secret name in `ci/settings/settings.py` — see the design doc's rollout.
+Project opt-in — add the destination to `Settings.RESULT_EXPORT` in `ci/settings/settings.py`:
+
+```python
+from praktika.result_export import ResultExport, CIDB, EXTERNAL_CIDB
+
+RESULT_EXPORT = [
+    ResultExport(CIDB),  # keep writing the internal CIDB
+    ResultExport(EXTERNAL_CIDB, secret="<ssm-param-name>",
+                 database="default", table="praktika_checks"),
+]
+```
 
 ### Smoke test
 

@@ -2048,39 +2048,44 @@ class WorkflowState:
             self._update_slack_feed(summary)
 
     def _insert_cidb_workflow_usage(self, summary):
-        """Write the single workflow-level usage row to CIDB (was the final job's
-        ``insert_workflow_usage``). Usage aggregates are read off the summary ext,
-        which the orchestrator owns; status / job-counts are the finalized DAG."""
-        if not Settings.SECRET_CI_DB_CONNECTION:
-            print(
-                "NOTE: CIDB enabled but Settings.SECRET_CI_DB_CONNECTION is not "
-                "set — skipping CIDB workflow-usage insert."
-            )
-            return
-        try:
-            from ..cidb import CIDB
-            from ..usage import ComputeUsage, PipelineUtilization, StorageUsage
+        """Write the single workflow-level usage row to each configured result
+        exporter (was the final job's ``insert_workflow_usage``). Usage aggregates
+        are read off the summary ext, which the orchestrator owns; status /
+        job-counts are the finalized DAG."""
+        from ..result_export import build_result_exporters
+        from ..usage import ComputeUsage, PipelineUtilization, StorageUsage
 
-            conn_secret = self.workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION)
-            assert conn_secret
-            max_run_attempt = max(
-                (int((r.ext or {}).get("run_attempt") or 1) for r in summary.results),
-                default=1,
-            )
-            CIDB.from_connection_secret(conn_secret.get_value()).insert_workflow_usage(
-                pipeline_utilization=PipelineUtilization.from_dict(
-                    summary.ext.get("pipeline_utilization", {})
-                ),
-                storage_usage=StorageUsage.from_dict(summary.ext.get("storage_usage", {})),
-                compute_usage=ComputeUsage.from_dict(summary.ext.get("compute_usage", {})),
-                job_counts=self._pipeline_job_counts(summary.results),
-                start_time=summary.start_time,
-                duration_s=summary.update_duration().duration,
-                workflow_status=summary.status,
-                run_attempt=max_run_attempt,
-            )
-        except Exception as e:
-            print(f"ERROR: Failed to insert workflow usage into CIDB: {e}")
+        exporters = build_result_exporters(self.workflow)
+        if not exporters:
+            return
+        max_run_attempt = max(
+            (int((r.ext or {}).get("run_attempt") or 1) for r in summary.results),
+            default=1,
+        )
+        usage = dict(
+            pipeline_utilization=PipelineUtilization.from_dict(
+                summary.ext.get("pipeline_utilization", {})
+            ),
+            storage_usage=StorageUsage.from_dict(summary.ext.get("storage_usage", {})),
+            compute_usage=ComputeUsage.from_dict(summary.ext.get("compute_usage", {})),
+            job_counts=self._pipeline_job_counts(summary.results),
+            start_time=summary.start_time,
+            duration_s=summary.update_duration().duration,
+            workflow_status=summary.status,
+            run_attempt=max_run_attempt,
+        )
+        for exporter in exporters:
+            ok, note = exporter.is_configured()
+            if not ok:
+                print(note)
+                continue
+            try:
+                exporter.export_workflow_usage(usage)
+            except Exception as e:
+                print(
+                    f"ERROR: Failed to insert workflow usage into "
+                    f"[{exporter.label}]: {e}"
+                )
 
     def _update_slack_feed(self, summary):
         """Push the workflow event to each commit author's Slack timeline (was the

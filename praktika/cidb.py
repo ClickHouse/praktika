@@ -82,7 +82,15 @@ class CIDB:
             # Transparently convert Result.Status values to legacy CIDB strings
             self.check_status = CIDB.convert_status(self.check_status)
 
-    def __init__(self, url, user=None, passwd=None, refused_retry_sec=0):
+    def __init__(
+        self,
+        url,
+        user=None,
+        passwd=None,
+        refused_retry_sec=0,
+        database=None,
+        table=None,
+    ):
         # Falsy user/passwd (None, empty string, JSON null) means "send no
         # auth header" — used when the runner-facing CH user is configured
         # with <no_password/> + a network ACL on the server side.
@@ -94,9 +102,17 @@ class CIDB:
             self.auth["X-ClickHouse-Key"] = passwd
         # With 0, a refused connection fails like any other error after `retries`.
         self.refused_retry_sec = refused_retry_sec
+        # Per-instance DB/table overrides. None keeps today's behaviour: fall
+        # back to the Settings.CI_DB_* globals (the internal native CIDB). A
+        # second destination (e.g. the external `praktika_checks` table in
+        # another database) sets these instead of mutating the globals.
+        self.database = database
+        self.table = table
 
     @classmethod
-    def from_connection_secret(cls, connection_str: str) -> "CIDB":
+    def from_connection_secret(
+        cls, connection_str: str, database=None, table=None
+    ) -> "CIDB":
         """Build a CIDB from a JSON connection blob in SSM Parameter Store.
 
         The blob must have a ``url`` field and may have ``user``/``password``
@@ -114,6 +130,8 @@ class CIDB:
             url=data["url"],
             user=data.get("user"),
             passwd=data.get("password"),
+            database=database or data.get("database"),
+            table=table or data.get("table"),
         )
 
     def get_link_to_test_case_statistics(
@@ -264,6 +282,61 @@ ORDER BY day DESC
         return {k: v for k, v in attrs.items() if v is not None}
 
     @classmethod
+    def build_usage_attributes(
+        cls,
+        pipeline_utilization: Optional[PipelineUtilization] = None,
+        storage_usage: Optional[StorageUsage] = None,
+        compute_usage: Optional[ComputeUsage] = None,
+        job_counts: Optional[dict] = None,
+        start_time: Optional[float] = None,
+        duration_s: Optional[float] = None,
+        workflow_status: str = "",
+        run_attempt: int = 1,
+    ) -> dict:
+        """Assemble the workflow-level ``attributes`` JSON payload (pipeline /
+        storage / compute usage). Shared by the internal ``insert_workflow_usage``
+        and the external result exporter so both carry identical usage data."""
+        attributes: dict = {}
+        if workflow_status:
+            # This is a synthetic metrics row, so the canonical check_status is
+            # left empty (it must not be mistaken for the workflow's own status).
+            # The real workflow status is carried here instead.
+            attributes["pipeline_status"] = cls.convert_status(workflow_status)
+        if start_time:
+            # Actual pipeline start (first job), unlike the row's check_start_time
+            # which is stamped when this final job writes the summary.
+            attributes["pipeline_start_time"] = Utils.timestamp_to_str(start_time)
+        if duration_s is not None:
+            # Whole-pipeline wall-clock duration (first job start to last job
+            # end), distinct from pipeline_wall_time_s which sums job runtimes.
+            attributes["pipeline_duration_s"] = round(duration_s, 1)
+        for bucket, count in (job_counts or {}).items():
+            attributes[f"pipeline_{bucket}_jobs"] = count
+        # Highest per-job attempt in the run (1-based). >1 means at least one job
+        # was re-run, so these usage totals reflect the latest attempt of each job
+        # and understate the resources actually consumed across attempts — a
+        # consumer can filter these rows out of clean-run baselines.
+        if run_attempt > 1:
+            attributes["pipeline_max_run_attempt"] = run_attempt
+        if pipeline_utilization and pipeline_utilization.jobs:
+            for key, value in pipeline_utilization.to_summary().items():
+                attributes[f"pipeline_{key}"] = value
+        if storage_usage and (storage_usage.uploaded or storage_usage.downloaded):
+            attributes["storage_uploaded_bytes"] = storage_usage.uploaded
+            attributes["storage_uploaded_items"] = len(storage_usage.uploaded_details)
+            attributes["storage_downloaded_bytes"] = storage_usage.downloaded
+            attributes["storage_downloaded_items"] = len(
+                storage_usage.downloaded_details
+            )
+        if compute_usage and compute_usage.runners_usage:
+            # runner type -> accumulated seconds across all its jobs.
+            attributes["compute_usage_seconds"] = {
+                runner_str: round(usage, 1)
+                for runner_str, usage in compute_usage.runners_usage.items()
+            }
+        return attributes
+
+    @classmethod
     def json_data_generator(cls, result: Result, result_name_for_cidb):
         """Generates JSON data records for the result and its test cases."""
         env = _Environment.get()
@@ -388,7 +461,7 @@ ORDER BY day DESC
         :return: Response text if successful
         """
         params = {
-            "database": Settings.CI_DB_DB_NAME,
+            "database": self.database or Settings.CI_DB_DB_NAME,
         }
 
         if log_level:
@@ -412,10 +485,10 @@ ORDER BY day DESC
         """Insert JSONEachRow records into `table`, by default the main results
         table. Jobs that keep their own table in the CI database pass it here,
         e.g. the `Revert CI regressions` job and `checks_investigated`."""
-        table = table or Settings.CI_DB_TABLE_NAME
+        table = table or self.table or Settings.CI_DB_TABLE_NAME
         assert table
         params = {
-            "database": Settings.CI_DB_DB_NAME,
+            "database": self.database or Settings.CI_DB_DB_NAME,
             "query": f"INSERT INTO {table} FORMAT JSONEachRow",
             "date_time_input_format": "best_effort",
             "send_logs_level": "warning",
@@ -467,44 +540,16 @@ ORDER BY day DESC
         which encoded these numbers into the ``check_duration_ms``/``test_*``
         columns in a way inconsistent with their schema meaning."""
         info = Info()
-        attributes: dict = {}
-        if workflow_status:
-            # This is a synthetic metrics row, so the canonical check_status is
-            # left empty (it must not be mistaken for the workflow's own status).
-            # The real workflow status is carried here instead.
-            attributes["pipeline_status"] = self.convert_status(workflow_status)
-        if start_time:
-            # Actual pipeline start (first job), unlike the row's check_start_time
-            # which is stamped when this final job writes the summary.
-            attributes["pipeline_start_time"] = Utils.timestamp_to_str(start_time)
-        if duration_s is not None:
-            # Whole-pipeline wall-clock duration (first job start to last job
-            # end), distinct from pipeline_wall_time_s which sums job runtimes.
-            attributes["pipeline_duration_s"] = round(duration_s, 1)
-        for bucket, count in (job_counts or {}).items():
-            attributes[f"pipeline_{bucket}_jobs"] = count
-        # Highest per-job attempt in the run (1-based). >1 means at least one job
-        # was re-run, so these usage totals reflect the latest attempt of each job
-        # and understate the resources actually consumed across attempts — a
-        # consumer can filter these rows out of clean-run baselines.
-        if run_attempt > 1:
-            attributes["pipeline_max_run_attempt"] = run_attempt
-        if pipeline_utilization and pipeline_utilization.jobs:
-            for key, value in pipeline_utilization.to_summary().items():
-                attributes[f"pipeline_{key}"] = value
-        if storage_usage and (storage_usage.uploaded or storage_usage.downloaded):
-            attributes["storage_uploaded_bytes"] = storage_usage.uploaded
-            attributes["storage_uploaded_items"] = len(storage_usage.uploaded_details)
-            attributes["storage_downloaded_bytes"] = storage_usage.downloaded
-            attributes["storage_downloaded_items"] = len(
-                storage_usage.downloaded_details
-            )
-        if compute_usage and compute_usage.runners_usage:
-            # runner type -> accumulated seconds across all its jobs.
-            attributes["compute_usage_seconds"] = {
-                runner_str: round(usage, 1)
-                for runner_str, usage in compute_usage.runners_usage.items()
-            }
+        attributes = self.build_usage_attributes(
+            pipeline_utilization=pipeline_utilization,
+            storage_usage=storage_usage,
+            compute_usage=compute_usage,
+            job_counts=job_counts,
+            start_time=start_time,
+            duration_s=duration_s,
+            workflow_status=workflow_status,
+            run_attempt=run_attempt,
+        )
         if not attributes:
             print("NOTE: no workflow usage data to insert into CIDB")
             return self
@@ -540,7 +585,7 @@ ORDER BY day DESC
     def check(self):
         # Create a session object
         params = {
-            "database": Settings.CI_DB_DB_NAME,
+            "database": self.database or Settings.CI_DB_DB_NAME,
             "query": "SELECT 1",
         }
         try:

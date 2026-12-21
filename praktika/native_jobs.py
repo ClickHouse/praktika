@@ -10,7 +10,6 @@ from typing import Optional
 
 from . import Job, Workflow
 from ._environment import _Environment
-from .cidb import CIDB
 from .digest import Digest
 from .docker import Docker
 from .gh import GH
@@ -560,23 +559,46 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         )
 
     def _check_db(workflow):
+        from .result_export import build_result_exporters
+
         stop_watch = Utils.Stopwatch()
-        try:
-            res, info = CIDB.from_connection_secret(
-                workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION).get_value()
-            ).check()
-            status = Result.Status.OK if res else Result.Status.FAIL
-        except Exception:
-            tb = traceback.format_exc()
-            print(tb)
-            status = Result.Status.ERROR
-            info = f"Failed to check CI DB:\n{tb}"
-        return Result(
+        checks = []
+        for exporter in build_result_exporters(workflow):
+            ok_cfg, _ = exporter.is_configured()
+            if not ok_cfg:
+                # Destination selected but not wired up — skip, don't fail.
+                continue
+            sw = Utils.Stopwatch()
+            try:
+                res, info = exporter.check()
+                status = Result.Status.OK if res else Result.Status.FAIL
+            except Exception:
+                tb = traceback.format_exc()
+                print(tb)
+                status = Result.Status.ERROR
+                info = f"Failed to check CI DB:\n{tb}"
+            checks.append(
+                Result(
+                    name=f"[{exporter.label}]",
+                    status=status,
+                    start_time=sw.start_time,
+                    duration=sw.duration,
+                    info=info,
+                )
+            )
+        if not checks:
+            return Result(
+                name="Check CI DB",
+                status=Result.Status.OK,
+                start_time=stop_watch.start_time,
+                duration=stop_watch.duration,
+                info="no configured result-export destinations",
+            )
+        return Result.create_from(
             name="Check CI DB",
-            status=status,
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info=info,
+            results=checks,
+            stopwatch=stop_watch,
+            with_info_from_results=True,
         )
 
     print(f"Start [{job_name}], workflow [{workflow.name}]")
