@@ -56,7 +56,11 @@ from .utils import Utils
 CIDB = "cidb"
 EXTERNAL_CIDB = "external_cidb"
 S3_PARQUET = "s3_parquet"
-_DESTINATIONS = (CIDB, EXTERNAL_CIDB, S3_PARQUET)
+# Legacy GitHub-Actions-era `checks` schema, for a repo that still owns that
+# table (e.g. clickhouse-private). Implemented in result_export_legacy and
+# resolved lazily (it imports from this module).
+LEGACY_CIDB = "legacy_cidb"
+_DESTINATIONS = (CIDB, EXTERNAL_CIDB, S3_PARQUET, LEGACY_CIDB)
 
 # Bumped when the row schema changes; written to the `schema_version` column so a
 # consumer can tell producer generations apart.
@@ -502,6 +506,18 @@ _REGISTRY = {
 }
 
 
+def _resolve_factory(destination: str):
+    """Map a destination string to its exporter class. ``legacy_cidb`` lives in
+    a separate module and is imported lazily to avoid a circular import."""
+    if destination in _REGISTRY:
+        return _REGISTRY[destination]
+    if destination == LEGACY_CIDB:
+        from .result_export_legacy import LegacyCIDBExporter
+
+        return LegacyCIDBExporter
+    return None
+
+
 def configured_result_export() -> List[ResultExport]:
     """The project's selected destination configs. Defaults to a single internal
     CIDB so a bare ``enable_cidb=True`` keeps today's behaviour."""
@@ -514,7 +530,7 @@ def build_result_exporters(workflow) -> List[ResultExporter]:
     destinations are skipped with a warning rather than failing the run."""
     exporters: List[ResultExporter] = []
     for config in configured_result_export():
-        factory = _REGISTRY.get(config.destination)
+        factory = _resolve_factory(config.destination)
         if factory is None:
             print(
                 f"WARNING: unknown result-export destination [{config.destination}] "

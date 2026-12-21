@@ -83,6 +83,7 @@ class CIDB:
         url="",
         user="",
         pr_base_branches: Optional[List[str]] = None,
+        columns: Optional[dict] = None,
     ) -> str:
         """
         Build a link to query CI DB statistics for a specific test case.
@@ -113,6 +114,13 @@ class CIDB:
         jn = (job_name or "").replace("'", "''") if job_name else None
         # Prefer configured table name if available, fall back to default
         table = Settings.CI_DB_TABLE_NAME or "checks"
+        # Column names default to the refined schema; the legacy backend passes
+        # its own map so the same query shape serves the old `checks` table.
+        cols = columns or {}
+        c_started = cols.get("started_at", "started_at")
+        c_pr = cols.get("pr_number", "pr_number")
+        c_job = cols.get("job_name", "job_name")
+        c_raw = cols.get("raw_text", "raw_text")
 
         # Find first matching failure pattern in test output
         matched_pattern = None
@@ -125,10 +133,10 @@ class CIDB:
 
         # Build failure pattern filter line
         if matched_pattern:
-            failure_filter = f"    AND raw_text LIKE '%{matched_pattern}%'"
+            failure_filter = f"    AND {c_raw} LIKE '%{matched_pattern}%'"
         else:
             # Add commented placeholder for manual editing
-            failure_filter = "    -- AND raw_text LIKE '%pattern%'  -- uncomment and edit to filter by failure pattern"
+            failure_filter = f"    -- AND {c_raw} LIKE '%pattern%'  -- uncomment and edit to filter by failure pattern"
 
         # Build PR filter based on pr_base_branches parameter
         if pr_base_branches:
@@ -139,23 +147,23 @@ class CIDB:
             ]
             branches_list = ", ".join(f"'{branch}'" for branch in sanitized_branches)
             # Include both main branch runs and PRs targeting any of the specified base branches
-            pr_filter = f"    AND (pr_number = 0 OR base_ref IN ({branches_list}))"
+            pr_filter = f"    AND ({c_pr} = 0 OR base_ref IN ({branches_list}))"
         else:
             # Only include main branch runs
-            pr_filter = "    AND pr_number = 0"
+            pr_filter = f"    AND {c_pr} = 0"
 
         query = f"""\
 WITH
     90 AS interval_days
 SELECT
-    toStartOfDay(started_at) AS day,
+    toStartOfDay({c_started}) AS day,
     count() AS failures,
-    groupUniqArray(pr_number) AS prs,
+    groupUniqArray({c_pr}) AS prs,
     any(report_url) AS report_url
 FROM {table}
-WHERE (now() - toIntervalDay(interval_days)) <= started_at
+WHERE (now() - toIntervalDay(interval_days)) <= {c_started}
     AND test_name = '{tn}'
-    -- AND job_name = '{jn}'
+    -- AND {c_job} = '{jn}'
     AND test_status IN ('FAIL', 'ERROR')
 {pr_filter}
 {failure_filter}

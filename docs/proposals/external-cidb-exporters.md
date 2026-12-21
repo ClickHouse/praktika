@@ -28,6 +28,7 @@ Destinations (string constants, list-valued for fan-out):
 | `cidb` | HTTP POST direct (today) | internal `SECRET_CI_DB_CONNECTION`, passwordless by network | `CI_DB_TABLE_NAME` (`checks`) | current `TableRecord` |
 | `external_cidb` | HTTP POST **through S3Proxy** (default) *or* direct from the runner (opt-in) | proxy URL (no secret) **or** a runner-provided external secret | `<slug>_checks` | **refined** schema (§3) |
 | `s3_parquet` | drop Parquet to the artifact bucket (instance role) | none (instance role) | datalake path | refined schema |
+| `legacy_cidb` | HTTP POST direct | internal (reuses `SECRET_CI_DB_CONNECTION` / `CI_DB_*`) | `checks` | **legacy** GHA-era schema (`check_*`/`test_context_raw`, legacy status strings) — for repos that still own that table (clickhouse-private) |
 
 - Selection is a **list of per-destination config objects** on `Settings.RESULT_EXPORT` — each `ResultExport(destination, secret, database, table, label)` owns its own connection and target, so two external DBs (even with different schemas) coexist with **no shared global knob**. `None` defaults to a single internal `ResultExport("cidb")` reusing `SECRET_CI_DB_CONNECTION` / `CI_DB_*`, so a bare `enable_cidb=True` is unchanged. `enable_cidb` stays the per-workflow master gate.
 
