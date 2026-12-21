@@ -157,6 +157,34 @@ def test_publish_report_no_host_on_local_run(monkeypatch):
     assert "host" not in top_ext
 
 
+def test_publish_report_stamps_host_on_running_row(monkeypatch):
+    # In-flight (RUNNING, no terminal result) jobs go through running_rows, not
+    # published_result; they must still get ext.host so a stuck job is reachable
+    # in the datalake. instance_id appears once the heartbeat sets it.
+    import praktika.result as result_mod
+    from praktika.result import Result
+
+    captured = {}
+    monkeypatch.setattr(
+        result_mod._ResultS3,
+        "update_workflow_results_inmem",
+        staticmethod(lambda *a, **kw: captured.update(kw)),
+    )
+    s3 = _FakeS3()
+    state = _make_state(s3, {"A": JobStatus.RUNNING, "B": JobStatus.PENDING})
+    state.workflow = types.SimpleNamespace(name="PR", enable_report=True)
+    state._report_env_ok = True
+    state._summary_result = Result.create_new("PR", Result.Status.RUNNING)
+    state.jobs["A"].runner_instance_id = "i-run99"  # heartbeat landed
+    state.jobs["A"].job.runs_on = ["arm-small"]
+    state.publish_report()
+
+    rows = {r.name: r for r in captured.get("new_sub_results", [])}
+    assert rows["A"].ext["host"] == {"instance_id": "i-run99", "pool": "arm-small"}
+    # Legacy flat instance_id stays for the live-debug shell link.
+    assert rows["A"].ext["instance_id"] == "i-run99"
+
+
 def test_orchestrator_pool_strips_project_slug(monkeypatch):
     # The praktika_pool tag is slug-namespaced; _orchestrator_pool strips the
     # project slug so it matches the un-namespaced job-level pool (runs_on).

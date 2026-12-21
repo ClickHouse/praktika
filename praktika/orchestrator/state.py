@@ -1787,6 +1787,14 @@ class WorkflowState:
                 # it. Absent until the runner first heartbeats.
                 if js.runner_instance_id:
                     _r.add_ext_key_value("instance_id", js.runner_instance_id)
+                # Also stamp the structured host object, as published_result does
+                # for terminal rows, so an in-flight / stuck job is reachable in
+                # the datalake (component=<slug>-<pool> AND instance_id) — the
+                # case infra debugging most needs. pool is known from dispatch;
+                # instance_id fills in once the first heartbeat lands.
+                host = _host_ext(js.runner_instance_id, js.effective_pool())
+                if host:
+                    _r.add_ext_key_value("host", host)
                 running_rows.append(_r)
 
             top_ext = {}
