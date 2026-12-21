@@ -154,6 +154,76 @@ def _normalize_job_name_for_s3(name):
     return name.replace(" ", "_").replace("/", "_")
 
 
+def _host_ext(instance_id, pool):
+    """The ``ext["host"]`` object describing the machine that produced a Result:
+    its EC2 ``instance_id`` and ``pool`` (the runner pool / orchestrator pool,
+    which is also the box's component-logs component). Lets a report row link
+    straight to the datalake (``component=<pool> AND instance_id=<id>``).
+
+    Returns None when both are empty so nothing is stamped (e.g. local runs)."""
+    instance_id = (instance_id or "").strip()
+    pool = (pool or "").strip()
+    if not instance_id and not pool:
+        return None
+    return {"instance_id": instance_id, "pool": pool}
+
+
+def _imds(path, timeout=1.0):
+    """Best-effort IMDSv2 GET of ``meta-data/<path>``; "" on any failure (off-box
+    local runs, IMDS disabled, tag absent)."""
+    import urllib.request
+
+    try:
+        token = (
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    "http://169.254.169.254/latest/api/token",
+                    method="PUT",
+                    headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+                ),
+                timeout=timeout,
+            )
+            .read()
+            .decode()
+        )
+        return (
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://169.254.169.254/latest/meta-data/{path}",
+                    headers={"X-aws-ec2-metadata-token": token},
+                ),
+                timeout=timeout,
+            )
+            .read()
+            .decode()
+            .strip()
+        )
+    except Exception:
+        return ""
+
+
+# Resolved once per process (publish_report runs every loop). "" = not yet read.
+_ORCHESTRATOR_POOL = ""
+
+
+def _orchestrator_pool():
+    """The orchestrator's own pool name, read once from the ``praktika_pool``
+    IMDS instance tag and cached. The orchestrator runs the checkout's Praktika
+    (``runtime_source="."``) but boots from an AMI whose controller launcher does
+    not export the pool, so the tag — already on the instance — is the source
+    that needs no new AMI. The tag is slug-namespaced (e.g.
+    ``praktika-workflow-orchestrator``); strip ``PRAKTIKA_PROJECT_SLUG`` so it
+    matches the un-namespaced job-level pool (``runs_on``). "" off-box."""
+    global _ORCHESTRATOR_POOL
+    if not _ORCHESTRATOR_POOL:
+        pool = _imds("tags/instance/praktika_pool")
+        slug = (os.environ.get("PRAKTIKA_PROJECT_SLUG") or "").strip()
+        if slug and pool.startswith(slug + "-"):
+            pool = pool[len(slug) + 1 :]
+        _ORCHESTRATOR_POOL = pool
+    return _ORCHESTRATOR_POOL
+
+
 def _build_check_output(result, rc, instance_id="", report_url="", pool="", rerun_count=0):
     """Render a job's Result as the ``output`` dict for a check-run
     completion. ``result`` is a ``praktika.Result`` reconstructed from the
@@ -542,6 +612,28 @@ class JobState:
     def name(self):
         return self.job.name
 
+    def effective_pool(self):
+        """The pool this job actually ran on (un-namespaced — prefix the project
+        slug to get its component-logs component). Mirrors dispatch: a job-chain
+        member runs on the chain's effective pool, not its own ``runs_on``
+        (`kick`), and the first meaningful label is selected, skipping
+        ``self-hosted`` (``_queue_for_runs_on``). So ``["self-hosted",
+        "arm-small"]`` → ``arm-small`` and a chained Sleep job → the chain's
+        promoted pool, not ``SMALL_ARM``. "" if unresolvable (e.g. local mode)."""
+        ws = self._workflow_state
+        route = self.job.runs_on
+        if ws is not None and getattr(ws, "workflow", None) is not None:
+            try:
+                head = ws.workflow.job_chain_head_name(self.name)
+                if len(ws.workflow.get_job_chain(head)) > 1:
+                    route = ws.workflow.job_chain_effective_runs_on(head)
+            except Exception:
+                pass
+        for label in route or ():
+            if label and label != "self-hosted":
+                return label
+        return ""
+
     def published_result(self):
         """The job's Result as a fresh dict for the workflow report, with the
         orchestrator-owned attempt number projected into ``ext`` as
@@ -563,6 +655,16 @@ class JobState:
             ext = {}
             pub["ext"] = ext
         ext["run_attempt"] = self.rerun_count + 1
+        # Stamp the runner that produced this job: instance_id + pool (the
+        # effective dispatch pool, which prefixed with the project slug is the
+        # runner's component-logs component). Projected here — the single,
+        # resume-safe point report rows are built — from the JobState, exactly
+        # like run_attempt above. runner_instance_id is persisted in and restored
+        # from the run snapshot (save_snapshot / seed_from_snapshot) so a resume
+        # keeps the log-lookup key for untouched completed jobs.
+        host = _host_ext(self.runner_instance_id, self.effective_pool())
+        if host:
+            ext["host"] = host
         return pub
 
     @property
@@ -1685,9 +1787,30 @@ class WorkflowState:
                 # it. Absent until the runner first heartbeats.
                 if js.runner_instance_id:
                     _r.add_ext_key_value("instance_id", js.runner_instance_id)
+                # Also stamp the structured host object, as published_result does
+                # for terminal rows, so an in-flight / stuck job is reachable in
+                # the datalake (component=<slug>-<pool> AND instance_id) — the
+                # case infra debugging most needs. pool is known from dispatch;
+                # instance_id fills in once the first heartbeat lands.
+                host = _host_ext(js.runner_instance_id, js.effective_pool())
+                if host:
+                    _r.add_ext_key_value("host", host)
                 running_rows.append(_r)
 
             top_ext = {}
+            # Stamp the orchestrator that produced this top-level report: its
+            # instance_id (already in the controller env) + pool (from the
+            # praktika_pool IMDS tag, see _orchestrator_pool). Prefixed with the
+            # project slug the pool is the box's component-logs component, so a
+            # reader can jump from the report to the datalake
+            # (component=<slug>-<pool> AND instance_id=<id>). Empty on a local
+            # run, in which case nothing is stamped.
+            orch_host = _host_ext(
+                os.environ.get("INSTANCE_ID", ""),
+                _orchestrator_pool(),
+            )
+            if orch_host:
+                top_ext["host"] = orch_host
             # Point the top-level "Run" link at this workflow's own GitHub check
             # run. self._run_id IS the top-level check-run id whenever checks are
             # posted (set from CheckRun.start in _orchestrate_single); without a
@@ -2046,6 +2169,10 @@ class WorkflowState:
                     "rerun_count": js.rerun_count,
                     "run_attempt_started_at": js.run_attempt_started_at,
                     "rerun_is_entry": js.rerun_is_entry,
+                    # The runner that produced the terminal result, so a resume
+                    # re-publishes untouched completed jobs with their real
+                    # host.instance_id (the log-lookup key) instead of "".
+                    "runner_instance_id": js.runner_instance_id,
                 }
                 for name, js in self.jobs.items()
             },
@@ -2140,6 +2267,7 @@ class WorkflowState:
             js.rerun_count = rec.get("rerun_count", 0) or 0
             js.run_attempt_started_at = rec.get("run_attempt_started_at", 0.0) or 0.0
             js.rerun_is_entry = bool(rec.get("rerun_is_entry", False))
+            js.runner_instance_id = rec.get("runner_instance_id") or None
             if js.status in _TERMINAL:
                 # Raw result from final.json; rerun_count (restored onto
                 # js.rerun_count above) is projected into ext at report time by
@@ -2554,7 +2682,7 @@ class WorkflowState:
                         rc,
                         instance_id=js.runner_instance_id or "",
                         report_url=details_url or "",
-                        pool=", ".join(js.job.runs_on) if js.job.runs_on else "",
+                        pool=js.effective_pool(),
                         rerun_count=js.rerun_count,
                     )
                 except Exception as e:
