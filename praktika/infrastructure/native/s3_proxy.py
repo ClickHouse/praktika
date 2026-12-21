@@ -91,10 +91,13 @@ class S3Proxy:
     proxied_buckets: List[str] = field(default_factory=list)
     # Key prefixes the proxy will allow a ListObjectsV2 over (object GET/HEAD is
     # always served; listing is otherwise refused). Defaults to the component-logs
-    # datalake so the tailnet can glob it with clickhouse-local / chDB, no AWS
-    # login — while reports/, PRs/ and the rest of each private bucket stay
-    # unlistable. Set to [] to keep the proxy object-only.
-    list_prefixes: List[str] = field(default_factory=lambda: ["component-logs/"])
+    # and ci-results datalakes so the tailnet can glob them with clickhouse-local
+    # / chDB, no AWS login — while reports/, PRs/ and the rest of each private
+    # bucket stay unlistable. Set to [] to keep the proxy object-only.
+    # (ci-results/ is where the result_export `s3_parquet` backend drops rows.)
+    list_prefixes: List[str] = field(
+        default_factory=lambda: ["component-logs/", "ci-results/"]
+    )
     # Global cap on concurrent live-debug shell sessions the jump host (ttyd)
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
