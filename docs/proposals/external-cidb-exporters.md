@@ -26,12 +26,26 @@ Destinations (string constants, list-valued for fan-out):
 | destination | transport | connection | table | schema |
 |---|---|---|---|---|
 | `cidb` | HTTP POST direct (today) | internal `SECRET_CI_DB_CONNECTION`, passwordless by network | `CI_DB_TABLE_NAME` (`checks`) | current `TableRecord` |
-| `external_cidb` | HTTP POST **through S3Proxy** (see §below) | proxy URL, no secret on runner | `<slug>_checks` | **refined** schema (§3) |
+| `external_cidb` | HTTP POST **through S3Proxy** (default) *or* direct from the runner (opt-in) | proxy URL (no secret) **or** a runner-provided external secret | `<slug>_checks` | **refined** schema (§3) |
 | `s3_parquet` | drop Parquet to the artifact bucket (instance role) | none (instance role) | datalake path | refined schema |
 
 - Selection follows the log-export convention: a project opt-in normalised by a `normalize_destinations()` helper accepting `True` / a string / a list. `enable_cidb=True` stays valid and means `["cidb"]` (back-compat); `result_export=["cidb","external_cidb"]` fans out.
 - Each destination owns its **row builder**, so "db 2 with custom schema" is just another entry with its own `TableRecord` variant — no shared-schema constraint.
 - The per-job insert (`runner.py`), the usage row (`orchestrator/state.py`), and the "Check CI DB" precheck all iterate the configured exporters instead of hard-calling `CIDB`.
+
+### Custom schema per exporter (`Result` → `ResultExporter`)
+
+The seam must let a new exporter define its **own** mapping from a praktika `Result` to rows, not just reuse `checks`. Concretely, a `ResultExporter` exposes:
+
+```python
+class ResultExporter(Protocol):
+    name: str
+    def rows_for_job(self, result: Result) -> list[dict]: ...      # per-job + nested leaves
+    def rows_for_workflow_usage(self, summary) -> list[dict]: ...   # the single usage row
+    def write(self, rows: list[dict]) -> None: ...                  # transport (HTTP / Parquet / …)
+```
+
+`rows_for_*` is the schema: `cidb` keeps today's `TableRecord`; `external_cidb` uses the refined one (§3); a future "db 2" ships its own builder and target table with zero changes to the call sites. The call sites only ever do `for e in exporters: e.write(e.rows_for_job(result))`.
 
 Open sub-question for review: keep `enable_cidb` as the gate and add a project-wide `Settings.RESULT_EXPORT` list for *which* destinations (my lean — matches "project-wide knobs live in `_Settings`"), vs. moving the whole thing onto `Workflow.Config`. I recommend: `enable_cidb` stays the per-workflow on/off; `Settings.RESULT_EXPORT` (default `["cidb"]`) picks destinations; per-destination connection/table are Settings too.
 
@@ -43,6 +57,8 @@ The S3Proxy box is the obvious credential-holder: it is already a long-lived, se
 - Add a Caddy `reverse_proxy` route (e.g. `/external-cidb/*`) that forwards `INSERT … FORMAT JSONEachRow` POSTs to the external CH endpoint, injecting `X-ClickHouse-User` / `X-ClickHouse-Key` (or a TLS client cert) read from SSM at boot. Pure Caddy config + env; no new Python sidecar needed.
 - The runner's `external_cidb` connection blob points `url` at the proxy and carries **no** user/password — so `cidb.py`'s auth model is unchanged (it already omits the header when the field is falsy). Minimal diff.
 - **Reachability:** today the proxy only listens on `tailscale serve :443` (tailnet) and Caddy `:8080` (loopback). Runners are VPC EC2, not on the tailnet. So this needs a **VPC-internal listener** on the proxy (bind the forward route to the private IP / a dedicated port) plus a security-group ingress from the runner SG. That's the real new infra.
+
+**Direct-write mode (opt-in).** A project can instead provide the external secret to the runners and have them insert directly, skipping the proxy. This needs no new code — the `external_cidb` destination just reads a connection blob whose `url`/`user`/`password` point at the external CH, and `cidb.py` already sends the auth headers when present. So `external_cidb` has two configurations: *proxy* (blob points at the S3Proxy, no secret on the runner — default, passwordless) and *direct* (blob carries the real external secret, delivered to runners via the normal SSM secret path). Same exporter, same table, same schema; only the connection blob differs. Direct mode trades passwordless-ness for not depending on the proxy.
 
 **Trade-off to accept or reject:** routing every result insert through a single-instance proxy makes it a throughput/availability dependency. Results volume is modest (per-job + one usage row) and inserts already *silently skip* when the connection is unavailable, so a few-minute ASG self-heal = some lost rows (at-least-once is not promised for results today anyway). I'd document this as a known limitation rather than add buffering.
 
@@ -57,48 +73,75 @@ The S3Proxy box is the obvious credential-holder: it is already a long-lived, se
 
 ## §3 — Refined schema for the external table
 
-Fresh external table `<slug>_checks`, so we design it cleanly. Start from the current `TableRecord` columns and add/rename:
+Fresh external table `<slug>_checks`, so we rename for praktika's own vocabulary rather than the inherited GitHub-Actions one. Rename map (old → new, with reasoning):
 
-- **`attributes JSON`** — same flat metrics map (`host_*` on job rows, `pipeline_*` / `storage_*` / `compute_*` on the usage row), but the **column is named `attributes`** to match the code (fixes the `extensions` mismatch). Keep writing the exact same data.
-- **`error_fingerprint String`** — hash of the normalised failure text (from `Result.info` / failing leaf), for grouping flaky/recurring failures. Null/empty when the row is OK.
-- **`stage_name String`** — generic intermediate grouping. Praktika results are a tree (workflow → job → sub-result → test); today only `check_name` (job) and `test_name` (leaf) are stored. `stage_name` captures the middle node — the "test suite / step / stage" the leaf lives under. Fills the role `test_suite` plays in `native-analytics.md` but named generically.
-- Carry over the rest of `TableRecord` (`pull_request_number`, `commit_sha`, `workflow_name`, `check_*`, `test_*`, `*_ref`/`*_repo`, `report_url`, `instance_*`, `task_url`, `test_context_raw`).
+| old column | new column | why |
+|---|---|---|
+| `pull_request_number` | `pr_number` | shorter; matches `native-analytics.md` |
+| `commit_sha` | `sha` | matches `native-analytics.md` |
+| `workflow_name` | `workflow_name` | keep |
+| — | `run_attempt` UInt32 | **promote out of `attributes`** — first-class rerun querying |
+| `check_name` | `job_name` | praktika calls them *jobs*, not GH *checks* |
+| — | `stage_name` | **NEW** — the tree node between job and leaf (step/stage/suite) |
+| `test_name` | `test_name` | keep (leaf) |
+| `check_status` | `job_status` | + use **praktika-native** status strings, drop the legacy `convert_status` mapping |
+| `test_status` | `test_status` | native status strings |
+| `check_duration_ms` | `job_duration_ms` | |
+| `test_duration_ms` | `test_duration_ms` | keep |
+| `check_start_time` | `started_at` | generic, unambiguous |
+| `error_fingerprint` (new) | `failure_fingerprint` | your call |
+| `test_context_raw` | `failure_text` | it's the raw failure context of the leaf |
+| `report_url` | `report_url` | keep |
+| `pull_request_url` | `pr_url` | consistent with `pr_number` |
+| `commit_url` | `commit_url` | keep |
+| `task_url` | **(dropped)** | GHA job URL, meaningless for the native engine |
+| `base_ref` / `head_ref` | `base_ref` / `head_ref` | keep (head_ref = tested branch) |
+| `base_repo` / `head_repo` | `base_repo` / `head_repo` | keep |
+| `instance_type` / `instance_id` | `instance_type` / `instance_id` | keep |
+| `extensions` | `attributes` JSON | **fix the mismatch** — name it what the code emits |
+| — | `schema_version` UInt16 | **NEW (optional)** — lets the external schema evolve safely |
+
+Notes:
+- `attributes JSON` carries the exact same flat metrics map as today (`host_*` on job rows, `pipeline_*`/`storage_*`/`compute_*` on the usage row) — `run_attempt` is the only key lifted out to a real column.
+- `failure_fingerprint` = hash of the normalised failure text (from `Result.info` / failing leaf), empty when OK.
+- `job_status`/`test_status` keep praktika's own vocabulary (`OK`/`FAIL`/`ERROR`/`SKIPPED`/…) instead of the legacy `success`/`failure`/… strings `convert_status` produces for the internal `checks` table.
 
 Draft DDL:
 
 ```sql
 CREATE TABLE IF NOT EXISTS <db>.<slug>_checks
 (
-    `pull_request_number` UInt32,
-    `commit_sha`          LowCardinality(String),
-    `workflow_name`       LowCardinality(String),
-    `check_name`          LowCardinality(String),
-    `stage_name`          LowCardinality(String),      -- NEW: generic step/stage/suite
-    `check_status`        LowCardinality(String),
-    `check_duration_ms`   UInt64,
-    `check_start_time`    DateTime,
-    `test_name`           LowCardinality(String),
-    `test_status`         LowCardinality(String),
-    `test_duration_ms`    UInt64,
-    `error_fingerprint`   String,                      -- NEW: hash of normalized failure
-    `report_url`          String,
-    `pull_request_url`    String,
-    `commit_url`          String,
-    `task_url`            String,
-    `base_ref`            String,
-    `base_repo`           String,
-    `head_ref`            String,
-    `head_repo`           String,
-    `test_context_raw`    String,
-    `instance_type`       LowCardinality(String),
-    `instance_id`         String,
-    `attributes`          JSON                         -- was `extensions`; now matches code
+    `pr_number`            UInt32,
+    `sha`                  LowCardinality(String),
+    `workflow_name`        LowCardinality(String),
+    `run_attempt`          UInt32,                      -- promoted from attributes
+    `job_name`             LowCardinality(String),      -- was check_name
+    `stage_name`           LowCardinality(String),      -- NEW: step/stage/suite
+    `test_name`            LowCardinality(String),
+    `job_status`           LowCardinality(String),      -- native status vocab
+    `test_status`          LowCardinality(String),
+    `job_duration_ms`      UInt64,
+    `test_duration_ms`     UInt64,
+    `started_at`           DateTime,                    -- was check_start_time
+    `failure_fingerprint`  String,                      -- NEW: hash of normalized failure
+    `failure_text`         String,                      -- was test_context_raw
+    `report_url`           String,
+    `pr_url`               String,
+    `commit_url`           String,
+    `base_ref`             String,
+    `base_repo`            String,
+    `head_ref`             String,
+    `head_repo`            String,
+    `instance_type`        LowCardinality(String),
+    `instance_id`          String,
+    `schema_version`       UInt16,
+    `attributes`           JSON                         -- was `extensions`; now matches code
 )
 ENGINE = ReplicatedMergeTree
-ORDER BY (check_start_time, check_name);
+ORDER BY (started_at, job_name);
 ```
 
-`TableRecord` gains `stage_name` and `error_fingerprint`; per the "new fields before `ext`" convention, `attributes` stays last.
+The `external_cidb` row builder maps `Result` → these columns; per the "new fields before `ext`" convention `attributes` stays last in the dataclass. The internal `cidb` destination keeps today's `checks` schema unchanged.
 
 ## Rollout shape
 
@@ -107,6 +150,8 @@ ORDER BY (check_start_time, check_name);
 3. S3Proxy forward route + VPC-internal listener + SG ingress; external-CIDB password in SSM; the `external_cidb` connection blob pointing at the proxy.
 4. Project opt-in in `ci/settings/settings.py` + `ci/infrastructure/projects.py`; validate against real AWS before committing (infra changes stay uncommitted until confirmed).
 
-## The decision I need before implementing
+## Decisions (confirmed)
 
-**Is the S3Proxy forward-route model (§1) the transport you want** — add a VPC-internal ClickHouse reverse-proxy route on the S3Proxy box that injects the external credential, runners stay secret-free — or did you mean the lakehouse/`s3_parquet` path, or something else? This choice drives steps 3–4 and is expensive to redo, so I'd like to confirm it before writing infra code. Everything else above I can proceed on with the defaults as written.
+- **Transport:** S3Proxy forward-route model (§1) is the default (passwordless). `external_cidb` also supports a **direct** mode where runners hold the external secret and skip the proxy (opt-in).
+- **Schema:** rename per §3 (job/stage/test vocabulary, `pr_*`, promoted `run_attempt`, `failure_fingerprint`, dropped `task_url`, `attributes` column fixed, native status strings).
+- **Custom schema per exporter:** the `ResultExporter` seam carries a per-exporter row builder + target table, so "db 2 with custom schema" needs no call-site changes.
