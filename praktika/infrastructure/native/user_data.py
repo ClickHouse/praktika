@@ -58,10 +58,12 @@ def _render_proxied_cidbs(proxied_cidbs, internal_port):
             tailnet.append(_caddy_cidb_route(path, pk, "https"))
     internal_site = ""
     if internal:
+        # http:// scheme forces plain HTTP (an internal VPC listener needs no
+        # TLS) and binds to the private IP; without it Caddy defaults a host:port
+        # site to HTTPS even with auto_https off.
         internal_site = "\n".join(
             [
-                f"{{$PROXY_PRIVATE_IP}}:{int(internal_port)} {{",
-                "\tbind {$PROXY_PRIVATE_IP}",
+                f"http://{{$PROXY_PRIVATE_IP}}:{int(internal_port)} {{",
                 "\n".join(internal),
                 "}",
             ]
