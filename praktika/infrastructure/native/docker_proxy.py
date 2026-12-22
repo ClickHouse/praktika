@@ -125,16 +125,10 @@ class DockerProxy:
         self.ec2_role = IAMRole.Config(
             name=DOCKER_PROXY_ROLE_NAME,
             trust_service="ec2.amazonaws.com",
-            # Scoped inline CloudWatch-agent policy instead of the managed
-            # CloudWatchAgentServerPolicy (logs:* on Resource "*"): limit log
-            # writes to this project's own groups rather than the whole account.
+            # No managed CloudWatchAgentServerPolicy (logs:* on Resource "*"); a
+            # scoped inline CloudWatch-agent policy is built in _refresh().
             policy_arns=[],
-            inline_policies={
-                "DockerProxyAccess": {
-                    "Version": "2012-10-17",
-                    "Statement": iam_scope.cloudwatch_agent_statements(["*"]),
-                }
-            },
+            inline_policies={},
         )
         self.instance_profile = IAMInstanceProfile.Config(
             name=DOCKER_PROXY_INSTANCE_PROFILE_NAME,
@@ -174,6 +168,13 @@ class DockerProxy:
         Called at construction and again by CloudInfrastructure after project
         namespacing resolves resource names."""
         statements = [
+            # Scoped inline CloudWatch-agent policy instead of the managed
+            # CloudWatchAgentServerPolicy (logs:* on Resource "*"): limit log
+            # writes to this project's own groups rather than the whole account.
+            # Built here (not __post_init__) because _refresh() reassigns
+            # inline_policies wholesale, at construction and again after
+            # namespacing.
+            *iam_scope.cloudwatch_agent_statements(["*"]),
             {
                 "Sid": "ReadDockerHubPAT",
                 "Effect": "Allow",
