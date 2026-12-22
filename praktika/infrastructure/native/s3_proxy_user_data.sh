@@ -200,12 +200,29 @@ cat > /etc/caddy/Caddyfile <<'CADDY'
 	handle /term* {
 		reverse_proxy 127.0.0.1:7681
 	}
+	# ClickHouse /play UI over the tailnet. Play defaults its server URL to the
+	# bare origin (which is S3 here), so a plain /cidb/play (no ?url=) would post
+	# queries to the wrong place. Redirect it to pin the URL to the /cidb/ query
+	# endpoint; once ?url= is present, serve the Play HTML from ClickHouse (/play).
+	handle /cidb/play {
+		@has_url query url=*
+		handle @has_url {
+			rewrite * /play
+			reverse_proxy {$CIDB_UPSTREAM} {
+				header_up X-ClickHouse-User reader
+				header_up -X-ClickHouse-Key
+			}
+		}
+		handle {
+			redir * https://{host}/cidb/play?url=https://{host}/cidb/ 302
+		}
+	}
 	# Read-only ClickHouse over the tailnet: /cidb/* -> the CIDB :8123 as the
 	# `reader` user (readonly=2, no writes). Path-specific so it wins over the
 	# GET/HEAD->signer rule below (like /term*). handle_path strips /cidb, so
-	# /cidb/play -> /play and /cidb/?query=... -> /?query=... Any client-sent
-	# ClickHouse auth is overridden with the injected reader user. Upstream is
-	# resolved at boot into /etc/caddy/cidb.env (dead-port fallback if unset).
+	# /cidb/?query=... -> /?query=... Any client-sent ClickHouse auth is overridden
+	# with the injected reader user. Upstream is resolved at boot into
+	# /etc/caddy/cidb.env (dead-port fallback if unset).
 	handle_path /cidb/* {
 		reverse_proxy {$CIDB_UPSTREAM} {
 			header_up X-ClickHouse-User reader
