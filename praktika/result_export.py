@@ -33,7 +33,7 @@ Backends:
   artifact bucket with the instance role (see docs/proposals/native-analytics.md).
 
 All three write the same :class:`ResultRecord` schema
-(``docs/proposals/external-cidb-exporters.md``).
+(``docs/result-export.md``).
 """
 
 # Deferred annotations + lazy heavy imports: this module is imported by
@@ -116,7 +116,7 @@ def normalize_result_export(value) -> List["ResultExport"]:
 
 @dataclasses.dataclass
 class ResultRecord:
-    """The one result-export row schema (``docs/proposals/external-cidb-exporters.md``).
+    """The one result-export row schema (``docs/result-export.md``).
     Praktika-native vocabulary (job/stage/test), native status strings,
     ``run_attempt`` promoted to a column, ``change_url`` merging pr/commit url,
     ``attributes`` last."""

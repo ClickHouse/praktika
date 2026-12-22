@@ -48,7 +48,7 @@ SETTINGS index_granularity = 8192;
 -- native vocabulary (job/stage/test), native status strings, run_attempt a
 -- column, change_url merging pr/commit url, attributes last. Written by the
 -- `cidb` (new internal) and `external_cidb` backends. The external DB uses the
--- same shape (docs/proposals/external-cidb-setup.md).
+-- same shape (docs/result-export.md).
 CREATE TABLE IF NOT EXISTS default.praktika_checks
 (
     `pr_number` UInt32,
