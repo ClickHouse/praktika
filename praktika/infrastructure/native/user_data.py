@@ -5,18 +5,18 @@ from pathlib import Path
 _HERE = Path(__file__).parent
 
 
-def _caddy_cidb_route(path, pk, play_scheme):
-    """One CIDB's Caddy routes: /{path}/* -> upstream (injecting the read/write
-    user) and /{path}/play -> pin Play's server URL. ``play_scheme`` is the URL
-    scheme Play should target (https on the tailnet site, http on the internal
-    VPC site). Tabs match a site block (one tab for a handle, nested deeper)."""
-    # Header values use RUNTIME {env.X} placeholders (resolved per-request as a
-    # single value), not parse-time {$X}: a credential with spaces/special chars
-    # spliced at parse time would break header_up tokenization and crash Caddy
-    # (taking down reports too). The upstream dial ({$..._DIAL}) stays parse-time
-    # — it is a controlled scheme://host:port with no secrets.
-    return "\n".join(
-        [
+def _caddy_cidb_route(path, pk, play_scheme, with_play=True):
+    """One CIDB's Caddy routes. Query endpoint: the bare /{path} 308-redirects to
+    /{path}/ (preserving method+body+query, so a no-trailing-slash POST isn't
+    silently dropped) and /{path}/* -> upstream, injecting the read/write user.
+    When ``with_play`` (read endpoints), also serve /{path}/play, pinning Play's
+    server URL via ``play_scheme`` (https tailnet / http internal). Write-only
+    endpoints omit it. Header values use RUNTIME {env.X} placeholders (a
+    credential with spaces would break parse-time {$X} tokenization and crash
+    Caddy); the upstream dial ({$..._DIAL}) is parse-time (no secrets)."""
+    lines = []
+    if with_play:
+        lines += [
             f"\thandle /{path}/play {{",
             "\t\t@has_url query url=*",
             "\t\thandle @has_url {",
@@ -31,20 +31,18 @@ def _caddy_cidb_route(path, pk, play_scheme):
             f"\t\t\tredir * {play_scheme}://{{host}}/{path}/play?url={play_scheme}://{{host}}/{path}/ 302",
             "\t\t}",
             "\t}",
-            # Bare endpoint (no trailing slash) -> redirect to the slash form,
-            # preserving method + body + query (308), so a POST to /{path}?query=
-            # isn't silently dropped by the /{path}/* handler below. Exact-path
-            # match, so it never catches /{path}/play or /{path}/<x>.
-            f"\tredir /{path} /{path}/?{{query}} 308",
-            f"\thandle_path /{path}/* {{",
-            f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
-            f"\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
-            f"\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
-            f"\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
-            "\t\t}",
-            "\t}",
         ]
-    )
+    lines += [
+        f"\tredir /{path} /{path}/?{{query}} 308",
+        f"\thandle_path /{path}/* {{",
+        f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
+        f"\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
+        f"\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
+        f"\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
+        "\t\t}",
+        "\t}",
+    ]
+    return "\n".join(lines)
 
 
 def _render_proxied_cidbs(proxied_cidbs, internal_port):
@@ -63,7 +61,8 @@ def _render_proxied_cidbs(proxied_cidbs, internal_port):
             f"__cidb_resolve {shlex.quote(secret)} {pk} {shlex.quote(user or '')}"
         )
         if is_internal:
-            internal.append(_caddy_cidb_route(path, pk, "http"))
+            # Internal endpoints are write surfaces for runners — no /play UI.
+            internal.append(_caddy_cidb_route(path, pk, "http", with_play=False))
         else:
             tailnet.append(_caddy_cidb_route(path, pk, "https"))
     internal_site = ""

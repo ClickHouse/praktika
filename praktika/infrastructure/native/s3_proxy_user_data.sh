@@ -157,16 +157,15 @@ install -d /etc/caddy
 # does not create the home, and Caddy writes state (e.g. its local CA) there.
 install -d -o caddy -g caddy /var/lib/caddy /var/log/caddy
 
-# --- Proxied CIDBs: resolve each read endpoint (scheme://host:port, Host, and
-#     the injected ClickHouse user/key) from its SSM blob into /etc/caddy/cidb.env.
-#     Fail-safe: a fetch failure yields a dead-port upstream, so a missing or
-#     unreachable CIDB degrades only its /{path} route, never Caddy startup or
-#     the S3 report serving.
+# --- Proxied CIDBs: resolve each read endpoint (scheme://host:port, Host, user,
+#     key) from its SSM blob into /etc/caddy/cidb.env. Fail-safe: a fetch failure
+#     yields a dead-port upstream, degrading only that /{path} route.
 install -d /etc/caddy
-: > /etc/caddy/cidb.env
-# Private IP for the VPC-internal CIDB listener (bound to this address, not the
-# tailscale interface, so internal routes are reachable from the VPC only).
-# Fail-safe: loopback if IMDS is unavailable, so Caddy still starts.
+# 0600 root-only: holds the injected reader/writer passwords. systemd reads it as
+# root for caddy's EnvironmentFile; the >> appends below preserve the mode.
+install -m 0600 /dev/null /etc/caddy/cidb.env
+# Private IP for the VPC-internal CIDB listener (bound to it, not the tailscale
+# interface). Fail-safe: loopback if IMDS is unavailable, so Caddy still starts.
 _IMDS_TOK=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
 PROXY_PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $_IMDS_TOK" http://169.254.169.254/latest/meta-data/local-ipv4 2>/dev/null)
 : "${PROXY_PRIVATE_IP:=127.0.0.1}"
