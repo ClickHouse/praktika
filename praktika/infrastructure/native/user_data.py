@@ -31,6 +31,11 @@ def _caddy_cidb_route(path, pk, play_scheme):
             f"\t\t\tredir * {play_scheme}://{{host}}/{path}/play?url={play_scheme}://{{host}}/{path}/ 302",
             "\t\t}",
             "\t}",
+            # Bare endpoint (no trailing slash) -> redirect to the slash form,
+            # preserving method + body + query (308), so a POST to /{path}?query=
+            # isn't silently dropped by the /{path}/* handler below. Exact-path
+            # match, so it never catches /{path}/play or /{path}/<x>.
+            f"\tredir /{path} /{path}/?{{query}} 308",
             f"\thandle_path /{path}/* {{",
             f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
             f"\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
