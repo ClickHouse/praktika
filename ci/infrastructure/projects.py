@@ -485,15 +485,23 @@ _s3_proxy = Components.S3Proxy(
     # Signer + live-debug wrapper run from this wheel (installed at boot).
     praktika_wheel=_PRAKTIKA_HEAD_WHL,
     # proxied_buckets defaults to every project Storage bucket.
-    # Serve read-only ClickHouse (SELECT / /play) over the tailnet, no login.
-    #   /cidb/     -> internal CIDB, injected `reader` user (passwordless by VPC)
-    #   /cidb-ext/ -> external staging CH, open read-only `play` user from its blob
+    # Serve ClickHouse over the tailnet, no login. Read endpoints inject a
+    # read-only user; the write endpoint injects an external writer (passwordless
+    # for the tailnet client — the proxy holds the credential).
+    #   /cidb/           -> internal CIDB, read-only `reader` (passwordless by VPC)
+    #   /cidb-ext/       -> external staging CH, read-only `play` user
+    #   /cidb-ext-write/ -> external staging CH, writer from the blob (INSERT) —
+    #                       placeholder creds in praktika-cidb-external-writer;
+    #                       set the real writer user/password + create the table.
     proxied_cidbs=[
         Components.S3Proxy.CIDB(
             path="cidb", secret="praktika-cidb-connection", user="reader"
         ),
         Components.S3Proxy.CIDB(
             path="cidb-ext", secret="praktika-cidb-external-reader"
+        ),
+        Components.S3Proxy.CIDB(
+            path="cidb-ext-write", secret="praktika-cidb-external-writer"
         ),
     ],
 )

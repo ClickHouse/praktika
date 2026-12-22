@@ -48,7 +48,10 @@ class ProxiedCIDB:
     - ``user`` empty -> inject the blob's own ``user`` + ``password`` (for an
       external DB whose read identity lives in the blob).
 
-    Keep the injected identity read-only — the proxy is a read-only surface.
+    Read vs write is decided by the injected user's ClickHouse grants, not the
+    proxy: keep read endpoints on read-only users. A blob whose user has INSERT
+    grants turns the endpoint into a passwordless *write* surface over the
+    tailnet — opt in deliberately (e.g. a dedicated external writer).
     """
 
     path: str
