@@ -157,6 +157,43 @@ install -d /etc/caddy
 # does not create the home, and Caddy writes state (e.g. its local CA) there.
 install -d -o caddy -g caddy /var/lib/caddy /var/log/caddy
 
+# --- Proxied CIDBs: resolve each read endpoint (scheme://host:port, Host, user,
+#     key) from its SSM blob into /etc/caddy/cidb.env. Fail-safe: a fetch failure
+#     yields a dead-port upstream, degrading only that /{path} route.
+install -d /etc/caddy
+# 0600 root-only: holds the injected reader/writer passwords. systemd reads it as
+# root for caddy's EnvironmentFile; the >> appends below preserve the mode.
+install -m 0600 /dev/null /etc/caddy/cidb.env
+# Private IP for the VPC-internal CIDB listener (bound to it, not the tailscale
+# interface). Fail-safe: loopback if IMDS is unavailable, so Caddy still starts.
+_IMDS_TOK=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+PROXY_PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $_IMDS_TOK" http://169.254.169.254/latest/meta-data/local-ipv4 2>/dev/null)
+: "${PROXY_PRIVATE_IP:=127.0.0.1}"
+echo "PROXY_PRIVATE_IP=$PROXY_PRIVATE_IP" >> /etc/caddy/cidb.env
+__cidb_resolve() {
+  local secret="$1" pk="$2" ovr="$3" blob scheme auth host user pass
+  # Suppress tracing: the decrypted blob (and any password in it) must not land
+  # in the cloud-init / EC2 console trace. Mirrors the Tailscale-secret block.
+  { set +x; } 2>/dev/null
+  blob=$(aws ssm get-parameter --with-decryption --name "$secret" --query Parameter.Value --output text 2>/dev/null || true)
+  scheme=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"(https?)://.*#\1#p'); : "${scheme:=http}"
+  auth=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"https?://([^"/]+).*#\1#p')
+  [ -n "$auth" ] || auth=127.0.0.1:9
+  case "$auth" in *:*) : ;; *) if [ "$scheme" = https ]; then auth="$auth:443"; else auth="$auth:8123"; fi ;; esac
+  host="${auth%%:*}"
+  if [ -n "$ovr" ]; then user="$ovr"; pass=""; else
+    user=$(printf '%s' "$blob" | sed -nE 's#.*"user"[[:space:]]*:[[:space:]]*"([^"]*)".*#\1#p')
+    pass=$(printf '%s' "$blob" | sed -nE 's#.*"password"[[:space:]]*:[[:space:]]*"([^"]*)".*#\1#p')
+  fi
+  { echo "CIDB_${pk}_DIAL=${scheme}://${auth}"
+    echo "CIDB_${pk}_HOST=${host}"
+    echo "CIDB_${pk}_USER=${user}"
+    echo "CIDB_${pk}_KEY=${pass}"; } >> /etc/caddy/cidb.env
+  blob= pass=
+  { set -x; } 2>/dev/null
+}
+__CIDB_RESOLVE_CALLS__
+
 cat > /etc/caddy/Caddyfile <<'CADDY'
 {
 	admin off
@@ -184,6 +221,13 @@ cat > /etc/caddy/Caddyfile <<'CADDY'
 	handle /term* {
 		reverse_proxy 127.0.0.1:7681
 	}
+	# Read-only ClickHouse routes over the tailnet, one per proxied CIDB (rendered
+	# from proxied_cidbs). Each /{path}/* -> that ClickHouse as an injected read
+	# user; /{path}/play redirects to pin Play's server URL to /{path}/ (it
+	# otherwise defaults to the bare origin, which is S3). Path-specific so they
+	# win over the GET/HEAD->signer rule below (like /term*). Upstreams resolve at
+	# boot into /etc/caddy/cidb.env (dead-port fallback if unreachable).
+__CIDB_ROUTE_BLOCK__
 	@get_head method GET HEAD
 	handle @get_head {
 		reverse_proxy 127.0.0.1:8081
@@ -193,6 +237,10 @@ cat > /etc/caddy/Caddyfile <<'CADDY'
 		respond 405
 	}
 }
+# VPC-internal listener (bound to the private IP, NOT the tailscale interface, so
+# it is never reachable via tailscale serve). Serves the internal=True CIDB
+# routes to in-VPC runners only (SG-restricted). Empty when there are none.
+__CIDB_INTERNAL_SITE__
 CADDY
 
 cat > /etc/systemd/system/caddy.service <<UNIT
@@ -203,6 +251,9 @@ Wants=network-online.target
 [Service]
 User=caddy
 Group=caddy
+# CIDB_UPSTREAM for the /cidb reverse_proxy, resolved from SSM at boot. Optional
+# (leading -): absent file just leaves the dead-port fallback written above.
+EnvironmentFile=-/etc/caddy/cidb.env
 ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 Restart=always

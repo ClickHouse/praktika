@@ -250,8 +250,17 @@ class _Settings:
     # auth header" — runners rely on the server-side <no_password/> ACL
     # gated by VPC CIDR.
     SECRET_CI_DB_CONNECTION: str = ""
+    # Optional SSM secret for an external result-export CIDB (result_export
+    # external_cidb destination). Registered as a workflow secret / runner SSM
+    # grant when set, so runners can resolve it.
+    SECRET_CI_DB_CONNECTION_EXTERNAL: str = ""
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
+
+    # Result-export destinations: a list of praktika.result_export.ResultExport
+    # configs. None => a single internal CIDB. See ResultExport / ResultExporter.
+    RESULT_EXPORT: Optional[List] = None
+
     KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
     KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
     CI_DB_INSERT_TIMEOUT_SEC = 20
@@ -329,8 +338,10 @@ _USER_DEFINED_SETTINGS = [
     "DOCKER_LAYER_COMPRESSION_LEVEL",
     "READY_FOR_MERGE_CUSTOM_STATUS_NAME",
     "SECRET_CI_DB_CONNECTION",
+    "SECRET_CI_DB_CONNECTION_EXTERNAL",
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
+    "RESULT_EXPORT",
     "KEEPER_STRESS_METRICS_DB_NAME",
     "KEEPER_STRESS_METRICS_TABLE_NAME",
     "CI_DB_INSERT_TIMEOUT_SEC",

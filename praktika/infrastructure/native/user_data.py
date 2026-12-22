@@ -1,6 +1,86 @@
+import re
+import shlex
 from pathlib import Path
 
 _HERE = Path(__file__).parent
+
+
+def _caddy_cidb_route(path, pk, play_scheme, with_play=True):
+    """One CIDB's Caddy routes. Query endpoint: the bare /{path} 308-redirects to
+    /{path}/ (preserving method+body+query, so a no-trailing-slash POST isn't
+    silently dropped) and /{path}/* -> upstream, injecting the read/write user.
+    When ``with_play`` (read endpoints), also serve /{path}/play, pinning Play's
+    server URL via ``play_scheme`` (https tailnet / http internal). Write-only
+    endpoints omit it. Header values use RUNTIME {env.X} placeholders (a
+    credential with spaces would break parse-time {$X} tokenization and crash
+    Caddy); the upstream dial ({$..._DIAL}) is parse-time (no secrets)."""
+    lines = []
+    if with_play:
+        lines += [
+            f"\thandle /{path}/play {{",
+            "\t\t@has_url query url=*",
+            "\t\thandle @has_url {",
+            "\t\t\trewrite * /play",
+            f"\t\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
+            f"\t\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
+            f"\t\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
+            f"\t\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
+            "\t\t\t}",
+            "\t\t}",
+            "\t\thandle {",
+            f"\t\t\tredir * {play_scheme}://{{host}}/{path}/play?url={play_scheme}://{{host}}/{path}/ 302",
+            "\t\t}",
+            "\t}",
+        ]
+    lines += [
+        f"\tredir /{path} /{path}/?{{query}} 308",
+        f"\thandle_path /{path}/* {{",
+        f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
+        f"\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
+        f"\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
+        f"\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
+        "\t\t}",
+        "\t}",
+    ]
+    return "\n".join(lines)
+
+
+def _render_proxied_cidbs(proxied_cidbs, internal_port):
+    """Render (resolve_calls_bash, tailnet_route_block, internal_site_block).
+
+    ``proxied_cidbs`` is a list of ``(path, secret, user, internal)``. Each gets a
+    boot ``__cidb_resolve`` call; tailnet (``internal=False``) routes go into the
+    main :8080 site, internal (``internal=True``) routes into a separate Caddy
+    site bound to the instance's private IP (``{$PROXY_PRIVATE_IP}:<port>``),
+    SG-restricted and NOT fronted by tailscale serve — so only in-VPC runners
+    reach it, never the tailnet."""
+    calls, tailnet, internal = [], [], []
+    for path, secret, user, is_internal in proxied_cidbs or ():
+        pk = re.sub(r"[^A-Za-z0-9]", "_", path).upper()
+        calls.append(
+            f"__cidb_resolve {shlex.quote(secret)} {pk} {shlex.quote(user or '')}"
+        )
+        if is_internal:
+            # Internal endpoints are write surfaces for runners — no /play UI.
+            internal.append(_caddy_cidb_route(path, pk, "http", with_play=False))
+        else:
+            tailnet.append(_caddy_cidb_route(path, pk, "https"))
+    internal_site = ""
+    if internal:
+        # http:// forces plain HTTP (an internal VPC listener needs no TLS). The
+        # IP in the address is only a Host matcher, NOT an interface restriction,
+        # so `bind` is required to actually listen on the private IP only — else
+        # the port is open on all interfaces incl. tailscale, letting a tailnet
+        # client reach the writer route with a spoofed Host. bind => VPC-only.
+        internal_site = "\n".join(
+            [
+                f"http://{{$PROXY_PRIVATE_IP}}:{int(internal_port)} {{",
+                "\tbind {$PROXY_PRIVATE_IP}",
+                "\n".join(internal),
+                "}",
+            ]
+        )
+    return "\n".join(calls), "\n".join(tailnet), internal_site
 
 
 def cidb_user_data(vpc_cidr, admin_password_ssm_name, replica_name):
@@ -46,6 +126,8 @@ def s3_proxy_user_data(
     log_export_block,
     list_prefixes=(),
     max_debug_sessions=5,
+    proxied_cidbs=(),
+    internal_cidb_port=9009,
 ):
     """Render the S3 report proxy bootstrap script.
 
@@ -69,6 +151,12 @@ def s3_proxy_user_data(
         "__PRAKTIKA_WHL__",
         "__LOG_EXPORT_BLOCK__",
         "__MAX_DEBUG_SESSIONS__",
+        "__CIDB_RESOLVE_CALLS__",
+        "__CIDB_ROUTE_BLOCK__",
+        "__CIDB_INTERNAL_SITE__",
+    )
+    cidb_resolve_calls, cidb_route_block, cidb_internal_site = _render_proxied_cidbs(
+        proxied_cidbs, internal_cidb_port
     )
     for ph in placeholders:
         if ph not in template:
@@ -85,6 +173,9 @@ def s3_proxy_user_data(
         # Spliced verbatim (the sink renders a full bash block or "").
         .replace("__LOG_EXPORT_BLOCK__", log_export_block)
         .replace("__MAX_DEBUG_SESSIONS__", str(int(max_debug_sessions)))
+        .replace("__CIDB_RESOLVE_CALLS__", cidb_resolve_calls)
+        .replace("__CIDB_ROUTE_BLOCK__", cidb_route_block)
+        .replace("__CIDB_INTERNAL_SITE__", cidb_internal_site)
     )
     # EC2 caps user_data at 16 KiB raw (pre-base64). With the Python payloads now
     # installed from the wheel this is comfortable, but keep the guard as cheap

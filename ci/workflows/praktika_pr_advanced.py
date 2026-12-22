@@ -239,6 +239,22 @@ workflow = Workflow.Config(
     secrets=[
         Secret.Config(name=Settings.SECRET_CI_DB_CONNECTION, type=Secret.Type.AWS_SSM_PARAMETER),
         Secret.Config(name=Settings.SECRET_DOCKER_REGISTRY, type=Secret.Type.AWS_SSM_PARAMETER),
+        # External result-export CIDB (result_export `external_cidb`, direct mode).
+        # workflow.get_secret() resolves ONLY against this registered list, so the
+        # secret must be registered here — the runner IAM allow-list alone is not
+        # enough. `getattr(..., "")` keeps an older praktika (whose Settings lacks
+        # this field) importing without AttributeError; there it resolves to "" and
+        # the destination is simply skipped (best-effort).
+        *(
+            [
+                Secret.Config(
+                    name=getattr(Settings, "SECRET_CI_DB_CONNECTION_EXTERNAL", ""),
+                    type=Secret.Type.AWS_SSM_PARAMETER,
+                )
+            ]
+            if getattr(Settings, "SECRET_CI_DB_CONNECTION_EXTERNAL", "")
+            else []
+        ),
     ],
     enable_report=True,
     enable_cache=True,

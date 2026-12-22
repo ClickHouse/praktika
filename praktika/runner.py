@@ -18,7 +18,6 @@ from urllib.parse import unquote, urlparse
 
 from ._environment import _Environment
 from .artifact import Artifact
-from .cidb import CIDB
 from .digest import Digest
 from .docker import (  # noqa: F401  - re-exported: the pull policy moved to docker.py
     _IMAGE_PULL_RETRIES,
@@ -1343,56 +1342,54 @@ class Runner:
         if env.TRACEBACKS:
             result.set_info("===\n" + "---\n".join(env.TRACEBACKS))
 
-        ci_db = None
-        if workflow.enable_cidb and not Settings.SECRET_CI_DB_CONNECTION:
-            # Clear, non-fatal message instead of a cryptic
-            # "Failed to find secret []" from get_secret("").
-            print(
-                "NOTE: CIDB is enabled but Settings.SECRET_CI_DB_CONNECTION is "
-                "not set — skipping CIDB insert."
-            )
-        elif workflow.enable_cidb:
-            print("Insert results to CIDB")
-            try:
-                conn_secret = workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION)
-                assert conn_secret
-                ci_db = CIDB.from_connection_secret(conn_secret.get_value()).insert(
-                    result, result_name_for_cidb=job.result_name_for_cidb
-                )
-            except Exception as ex:
-                traceback.print_exc()
-                error = f"Failed to insert data into CI DB, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+        # The exporter that inserted the job rows and can build the per-test
+        # statistics link (the internal CIDB today); None if none did.
+        stats_exporter = None
+        if workflow.enable_cidb:
+            from .result_export import build_result_exporters
+
+            for exporter in build_result_exporters(workflow):
+                ok, note = exporter.is_configured()
+                if not ok:
+                    # Clear, non-fatal message instead of a cryptic
+                    # "Failed to find secret []" from get_secret("").
+                    print(note)
+                    continue
+                print(f"Insert results to [{exporter.label}]")
+                try:
+                    exporter.export_job_result(result, job.result_name_for_cidb)
+                    if stats_exporter is None and exporter.supports_stats_link():
+                        stats_exporter = exporter
+                except Exception as ex:
+                    # Best-effort: a down/misconfigured result-export destination
+                    # must not fail the job — one of several destinations may be
+                    # unavailable (e.g. external DB not yet provisioned).
+                    traceback.print_exc()
+                    print(
+                        f"WARNING: failed to insert results into [{exporter.label}], "
+                        f"exception [{ex}]"
+                    )
 
             try:
                 test_cases_result = result.get_sub_result_by_name(
                     name=job.result_name_for_cidb
                 )
-                if test_cases_result and not test_cases_result.is_ok() and ci_db:
+                if test_cases_result and not test_cases_result.is_ok() and stats_exporter:
                     for test_case_result in test_cases_result.results:
                         if not test_case_result.is_ok():
                             test_case_result.set_label(
                                 Result.Label.CIDB,
-                                link=ci_db.get_link_to_test_case_statistics(
-                                    test_case_result.name,
-                                    failure_patterns=Settings.TEST_FAILURE_PATTERNS,
-                                    test_output=test_case_result.info,
-                                    url=Settings.CI_DB_READ_URL,
-                                    user=Settings.CI_DB_READ_USER,
-                                    job_name=job.name,
-                                    pr_base_branches=[
-                                        env.BASE_BRANCH,
-                                        Settings.MAIN_BRANCH,
-                                    ],
+                                link=stats_exporter.get_stats_link(
+                                    test_case_result, job, env
                                 ),
                             )
                     result.dump()
             except Exception as ex:
                 traceback.print_exc()
-                error = f"Failed to set CIDB label for test cases, exception [{ex}]"
-                print(f"ERROR: {error}")
-                env.add_workflow_error(error)
+                print(
+                    f"WARNING: failed to set CIDB label for test cases, "
+                    f"exception [{ex}]"
+                )
 
         result.dump()
 
@@ -1464,38 +1461,61 @@ class Runner:
             workflow_result = None
             if not native_report:
                 workflow_result = Result.from_fs(workflow.name)
-            if is_final_job and ci_db and not native_report:
+            if is_final_job and workflow.enable_cidb and not native_report:
                 # run after HtmlRunnerHooks.post_run(), when the workflow Result
                 # has up-to-date storage/compute/pipeline-utilization data. All
                 # three are written as a single workflow-level summary row into
-                # the `attributes` JSON column.
+                # the `attributes` JSON column, to each configured exporter.
                 # Highest per-job attempt in the pipeline (1-based; 1 = no job was
                 # re-run). Marks a usage row whose storage/compute totals reflect
                 # re-run attempts rather than a single clean pass — the
                 # orchestrator stamps each job's attempt into its result ext.
-                max_run_attempt = max(
-                    (
-                        int((r.ext or {}).get("run_attempt") or 1)
-                        for r in workflow_result.results
-                    ),
-                    default=1,
-                )
-                ci_db.insert_workflow_usage(
-                    pipeline_utilization=PipelineUtilization.from_dict(
-                        workflow_result.ext.get("pipeline_utilization", {})
-                    ),
-                    storage_usage=StorageUsage.from_dict(
-                        workflow_result.ext.get("storage_usage", {})
-                    ),
-                    compute_usage=ComputeUsage.from_dict(
-                        workflow_result.ext.get("compute_usage", {})
-                    ),
-                    job_counts=self._pipeline_job_counts(workflow_result.results),
-                    start_time=workflow_result.start_time,
-                    duration_s=workflow_result.update_duration().duration,
-                    workflow_status=workflow_result.status,
-                    run_attempt=max_run_attempt,
-                )
+                from .result_export import build_result_exporters
+
+                def _coerce(cls, v):
+                    # ext may hold a dict (fs) or a live usage object; accept both.
+                    return v if isinstance(v, cls) else cls.from_dict(v or {})
+
+                try:
+                    max_run_attempt = max(
+                        (
+                            int((r.ext or {}).get("run_attempt") or 1)
+                            for r in workflow_result.results
+                        ),
+                        default=1,
+                    )
+                    usage = dict(
+                        pipeline_utilization=_coerce(
+                            PipelineUtilization,
+                            workflow_result.ext.get("pipeline_utilization"),
+                        ),
+                        storage_usage=_coerce(
+                            StorageUsage, workflow_result.ext.get("storage_usage")
+                        ),
+                        compute_usage=_coerce(
+                            ComputeUsage, workflow_result.ext.get("compute_usage")
+                        ),
+                        job_counts=self._pipeline_job_counts(workflow_result.results),
+                        start_time=workflow_result.start_time,
+                        duration_s=workflow_result.update_duration().duration,
+                        workflow_status=workflow_result.status,
+                        run_attempt=max_run_attempt,
+                    )
+                except Exception as e:
+                    print(f"WARNING: failed to build workflow usage: {e}")
+                    usage = None
+                for exporter in build_result_exporters(workflow) if usage else []:
+                    ok, note = exporter.is_configured()
+                    if not ok:
+                        print(note)
+                        continue
+                    try:
+                        exporter.export_workflow_usage(usage)
+                    except Exception as e:
+                        print(
+                            f"WARNING: failed to insert workflow usage into "
+                            f"[{exporter.label}]: {e}"
+                        )
 
         # On the native path the orchestrator posts the summary comment
         # (run_native_finalizers); off it, the runner does, per the original

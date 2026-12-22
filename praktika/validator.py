@@ -470,21 +470,29 @@ class Validator:
                     ), f"GitHub Runners must not be used for jobs with needs_submodules when ENABLE_SUBMODULE_CACHE=True as s3 access is required to restore the submodule cache, workflow [{workflow.name}], job [{job.name}]"
 
             if workflow.enable_cidb:
-                cls.evaluate_check(
-                    Settings.SECRET_CI_DB_CONNECTION,
-                    "Settings.SECRET_CI_DB_CONNECTION must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
-                cls.evaluate_check(
-                    Settings.CI_DB_DB_NAME,
-                    "Settings.CI_DB_DB_NAME must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
-                cls.evaluate_check(
-                    Settings.CI_DB_TABLE_NAME,
-                    "Settings.CI_DB_TABLE_NAME must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
+                # Only require the internal CIDB settings when a backend that
+                # uses them is actually configured (the default `cidb` or the
+                # `legacy_cidb` destination). A project exporting only to
+                # s3_parquet / external_cidb must not be forced to set them.
+                from .result_export import CIDB, LEGACY_CIDB, configured_result_export
+
+                _dests = {c.destination for c in configured_result_export()}
+                if CIDB in _dests or LEGACY_CIDB in _dests:
+                    cls.evaluate_check(
+                        Settings.SECRET_CI_DB_CONNECTION,
+                        "Settings.SECRET_CI_DB_CONNECTION must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
+                    cls.evaluate_check(
+                        Settings.CI_DB_DB_NAME,
+                        "Settings.CI_DB_DB_NAME must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
+                    cls.evaluate_check(
+                        Settings.CI_DB_TABLE_NAME,
+                        "Settings.CI_DB_TABLE_NAME must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
 
             if workflow.enable_gh_summary_comment:
                 cls.evaluate_check(

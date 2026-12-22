@@ -10,7 +10,6 @@ from typing import Optional
 
 from . import Job, Workflow
 from ._environment import _Environment
-from .cidb import CIDB
 from .digest import Digest
 from .docker import Docker
 from .gh import GH
@@ -559,25 +558,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             fail_fast=True,
         )
 
-    def _check_db(workflow):
-        stop_watch = Utils.Stopwatch()
-        try:
-            res, info = CIDB.from_connection_secret(
-                workflow.get_secret(Settings.SECRET_CI_DB_CONNECTION).get_value()
-            ).check()
-            status = Result.Status.OK if res else Result.Status.FAIL
-        except Exception:
-            tb = traceback.format_exc()
-            print(tb)
-            status = Result.Status.ERROR
-            info = f"Failed to check CI DB:\n{tb}"
-        return Result(
-            name="Check CI DB",
-            status=status,
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info=info,
-        )
 
     print(f"Start [{job_name}], workflow [{workflow.name}]")
     files = []
@@ -744,10 +724,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             results.append(result_)
         else:
             print("NOTE: Skipping yaml-up-to-date check (PRAKTIKA_TEST_ACTIVE=1)")
-
-    if results[-1].is_ok() and workflow.enable_cidb and not Info().is_local_run:
-        result_ = _check_db(workflow)
-        results.append(result_)
 
     # read object from fs after .pre_hooks as some users's custom data may be added there
     workflow_config = RunConfig.from_fs(workflow.name)

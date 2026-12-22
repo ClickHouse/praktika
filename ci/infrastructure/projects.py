@@ -3,6 +3,7 @@ from praktika.infrastructure import Components, ImageBuilder, Storage, VPC
 from ci.infrastructure import image_builder
 from ci.settings.settings import (
     SECRET_CI_DB_CONNECTION,
+    SECRET_CI_DB_CONNECTION_EXTERNAL,
     SECRET_DOCKER_REGISTRY,
     SECRET_PYPI_TOKEN,
 )
@@ -119,6 +120,8 @@ _IMAGE_BUILDERS_BY_NAME = {builder.name: builder for builder in _IMAGE_BUILDERS}
 _RUNNER_ALLOWED_SSM_PARAMETERS = [
     SECRET_CI_DB_CONNECTION,
     SECRET_DOCKER_REGISTRY,
+    # external result-export CIDB connection (result_export external_cidb)
+    *([SECRET_CI_DB_CONNECTION_EXTERNAL] if SECRET_CI_DB_CONNECTION_EXTERNAL else []),
 ]
 # Trusted-only SSM parameters, tiered like the S3 prefixes below: untrusted pr-*
 # pools (which run fork PR code) are NOT granted these. The PyPI release token
@@ -148,17 +151,19 @@ _RUNNER_ALLOWED_SECRETS = []
 # praktika.orchestrator.state.JOB_DATA_S3_PREFIX), so these tier grants cover it.
 # Bare bucket names are namespaced to praktika-artifacts-eu-north-1 by the deploy sweep.
 _UNTRUSTED_RUNNER_S3_PREFIXES = [
-    "artifacts-eu-north-1/PRs",       # own (untrusted) report tree + snapshot + merge-base-pin + job-data
-    "artifacts-eu-north-1/ci_cache",  # shared cache records + submodule archives
+    "artifacts-eu-north-1/PRs",         # own (untrusted) report tree + snapshot + merge-base-pin + job-data
+    "artifacts-eu-north-1/ci_cache",    # shared cache records + submodule archives
+    "artifacts-eu-north-1/ci-results",  # result_export s3_parquet datalake
 ]
 _UNTRUSTED_RUNNER_S3_PREFIXES_READONLY = [
     "artifacts-eu-north-1/REFs",      # read trusted snapshots/cache for restore
     "artifacts-eu-north-1/runs",      # poll state.json
 ]
 _TRUSTED_RUNNER_S3_PREFIXES = [
-    "artifacts-eu-north-1/REFs",      # trusted report tree + snapshot + job-data
-    "artifacts-eu-north-1/ci_cache",  # shared cache records + submodule archives
-    "artifacts-eu-north-1/packages",  # Publish wheel / Publish controller wheel uploads
+    "artifacts-eu-north-1/REFs",        # trusted report tree + snapshot + job-data
+    "artifacts-eu-north-1/ci_cache",    # shared cache records + submodule archives
+    "artifacts-eu-north-1/packages",    # Publish wheel / Publish controller wheel uploads
+    "artifacts-eu-north-1/ci-results",  # result_export s3_parquet datalake
 ]
 _TRUSTED_RUNNER_S3_PREFIXES_READONLY = [
     "artifacts-eu-north-1/runs",      # poll state.json
@@ -480,6 +485,28 @@ _s3_proxy = Components.S3Proxy(
     # Signer + live-debug wrapper run from this wheel (installed at boot).
     praktika_wheel=_PRAKTIKA_HEAD_WHL,
     # proxied_buckets defaults to every project Storage bucket.
+    # Serve ClickHouse over the tailnet, no login. Read endpoints inject a
+    # read-only user; the write endpoint injects an external writer (passwordless
+    # for the tailnet client — the proxy holds the credential).
+    #   /cidb/           -> internal CIDB, read-only `reader` (passwordless by VPC)
+    #   /cidb-ext/       -> external staging CH, read-only `play` user
+    #   /cidb-ext-write/ -> external staging CH, writer from the blob (INSERT),
+    #                       internal=True => VPC-only (runners), NOT via tailscale.
+    #                       placeholder creds in praktika-cidb-external-writer;
+    #                       set the real writer user/password + create the table.
+    proxied_cidbs=[
+        Components.S3Proxy.CIDB(
+            path="cidb", secret="praktika-cidb-connection", user="reader"
+        ),
+        Components.S3Proxy.CIDB(
+            path="cidb-ext", secret="praktika-cidb-external-reader"
+        ),
+        Components.S3Proxy.CIDB(
+            path="cidb-ext-write",
+            secret="praktika-cidb-external-writer",
+            internal=True,
+        ),
+    ],
 )
 
 PROJECTS = [

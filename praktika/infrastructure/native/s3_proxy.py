@@ -36,7 +36,39 @@ def _bucket_read_arns(buckets: List[str]) -> List[str]:
 
 
 @dataclass
+class ProxiedCIDB:
+    """One ClickHouse DB to serve read-only over the tailnet via the S3 proxy.
+
+    Served at ``/{path}/`` (query endpoint) and ``/{path}/play`` (ClickHouse play
+    UI). The proxy reads ``secret`` (an SSM blob ``{"url","user","password"}``) at
+    boot to find the host, and injects a read user on every request:
+
+    - ``user`` set  -> inject that user with no password (e.g. the internal
+      ``reader``, which is passwordless by VPC position).
+    - ``user`` empty -> inject the blob's own ``user`` + ``password`` (for an
+      external DB whose read identity lives in the blob).
+
+    Read vs write is decided by the injected user's ClickHouse grants, not the
+    proxy: keep read endpoints on read-only users. A blob whose user has INSERT
+    grants turns the endpoint into a passwordless *write* surface over the
+    tailnet — opt in deliberately (e.g. a dedicated external writer).
+    """
+
+    path: str
+    secret: str
+    user: str = ""
+    # False: served on the tailnet (tailscale serve :443) — for read endpoints.
+    # True: served ONLY on the VPC-internal listener (bound to the private IP,
+    # SG-restricted to the shared VPC SG), never via tailscale — for a write
+    # endpoint, so only in-VPC runners can reach it, not tailnet users.
+    internal: bool = False
+
+
+@dataclass
 class S3Proxy:
+    # Expose the endpoint config as Components.S3Proxy.CIDB(...) for projects.
+    CIDB = ProxiedCIDB
+
     """A self-healing Tailscale reverse proxy that serves the project's PRIVATE
     S3 report buckets to tailnet users, read-only.
 
@@ -91,14 +123,25 @@ class S3Proxy:
     proxied_buckets: List[str] = field(default_factory=list)
     # Key prefixes the proxy will allow a ListObjectsV2 over (object GET/HEAD is
     # always served; listing is otherwise refused). Defaults to the component-logs
-    # datalake so the tailnet can glob it with clickhouse-local / chDB, no AWS
-    # login — while reports/, PRs/ and the rest of each private bucket stay
-    # unlistable. Set to [] to keep the proxy object-only.
-    list_prefixes: List[str] = field(default_factory=lambda: ["component-logs/"])
+    # and ci-results datalakes so the tailnet can glob them with clickhouse-local
+    # / chDB, no AWS login — while reports/, PRs/ and the rest of each private
+    # bucket stay unlistable. Set to [] to keep the proxy object-only.
+    # (ci-results/ is where the result_export `s3_parquet` backend drops rows.)
+    list_prefixes: List[str] = field(
+        default_factory=lambda: ["component-logs/", "ci-results/"]
+    )
     # Global cap on concurrent live-debug shell sessions the jump host (ttyd)
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
     max_debug_sessions: int = 5
+    # ClickHouse DBs to serve over the tailnet (see ProxiedCIDB). Each becomes a
+    # /{path}/ query endpoint + /{path}/play UI, no AWS/ClickHouse login. Entries
+    # with internal=True are served only on the VPC-internal listener below.
+    proxied_cidbs: List[ProxiedCIDB] = field(default_factory=list)
+    # TCP port of the VPC-internal Caddy listener (bound to the instance's private
+    # IP, SG-restricted) that serves the internal=True CIDB routes. Only used when
+    # at least one proxied CIDB is internal.
+    internal_cidb_port: int = 9009
     # What the node pip-installs at boot so the signer and the live-debug wrapper
     # can run as modules (no inlining). Passed verbatim to `pip install`, so it
     # accepts any install spec:
@@ -212,6 +255,21 @@ class S3Proxy:
                 ],
             }
         ]
+        cidb_secret_arns = [
+            _ssm_parameter_arn(c.secret) for c in self.proxied_cidbs if c.secret
+        ]
+        if cidb_secret_arns:
+            # Read each proxied CIDB's connection blob at boot to resolve the
+            # /{path} route's upstream host (and, for external DBs, the read
+            # identity to inject).
+            statements.append(
+                {
+                    "Sid": "ReadCIDBConnections",
+                    "Effect": "Allow",
+                    "Action": ["ssm:GetParameter"],
+                    "Resource": cidb_secret_arns,
+                }
+            )
         bucket_arns = _bucket_read_arns(self.proxied_buckets)
         if bucket_arns:
             statements.append(
@@ -284,6 +342,10 @@ class S3Proxy:
             log_export_block=log_export_block,
             list_prefixes=self.list_prefixes,
             max_debug_sessions=self.max_debug_sessions,
+            proxied_cidbs=[
+                (c.path, c.secret, c.user, c.internal) for c in self.proxied_cidbs
+            ],
+            internal_cidb_port=self.internal_cidb_port,
         )
 
     def _build_log_export(self) -> LogExport:
@@ -348,23 +410,31 @@ class S3Proxy:
         if not sg_ids:
             raise ValueError("S3Proxy has no resolvable security groups")
 
+        # tcp/22 for the proxy->runner SSH jump; the internal CIDB write port
+        # (when any internal CIDB is configured) so in-VPC runners can reach the
+        # VPC-internal listener. Both are self-referencing on the shared SG, so
+        # they never open anything to the tailnet.
+        ports = [22]
+        if any(c.internal for c in self.proxied_cidbs):
+            ports.append(self.internal_cidb_port)
         ec2 = aws_client("ec2", self.region, "s3-proxy")
         for sg_id in sg_ids:
-            try:
-                ec2.authorize_security_group_ingress(
-                    GroupId=sg_id,
-                    IpPermissions=[
-                        {
-                            "IpProtocol": "tcp",
-                            "FromPort": 22,
-                            "ToPort": 22,
-                            "UserIdGroupPairs": [{"GroupId": sg_id}],
-                        }
-                    ],
-                )
-                print(f"Authorized tcp/22 on {sg_id} from {sg_id}")
-            except ec2.exceptions.ClientError as e:
-                if "InvalidPermission.Duplicate" in str(e):
-                    print(f"Ingress tcp/22 on {sg_id} already present")
-                else:
-                    raise
+            for port in ports:
+                try:
+                    ec2.authorize_security_group_ingress(
+                        GroupId=sg_id,
+                        IpPermissions=[
+                            {
+                                "IpProtocol": "tcp",
+                                "FromPort": port,
+                                "ToPort": port,
+                                "UserIdGroupPairs": [{"GroupId": sg_id}],
+                            }
+                        ],
+                    )
+                    print(f"Authorized tcp/{port} on {sg_id} from {sg_id}")
+                except ec2.exceptions.ClientError as e:
+                    if "InvalidPermission.Duplicate" in str(e):
+                        print(f"Ingress tcp/{port} on {sg_id} already present")
+                    else:
+                        raise

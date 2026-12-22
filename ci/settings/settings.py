@@ -74,5 +74,30 @@ CI_DB_DB_NAME = "default"
 CI_DB_TABLE_NAME = "checks"
 # JSON connection blob auto-published by Components.CIDBCluster.deploy().
 SECRET_CI_DB_CONNECTION = "praktika-cidb-connection"
+# External ClickHouse (staging) connection blob — set manually in SSM:
+#   {"url": "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com",
+#    "user": "praktika_writer", "password": "<set-me>"}
+SECRET_CI_DB_CONNECTION_EXTERNAL = "praktika-cidb-external-connection"
+
+# Fan out CI results to every backend (praktika/result_export.py). Plain dicts
+# (not ResultExport objects) so this file stays import-free — the baked
+# praktika-controller reads it standalone, before praktika is reinstalled from
+# the checkout, so a `from praktika...` import here breaks the controller.
+# Best-effort: a down/misconfigured destination logs a warning, never fails CI.
+#   - s3_parquet   -> the artifact-bucket datalake (readable via the S3 proxy).
+#   - legacy_cidb  -> internal `checks` (legacy schema), reuses the settings above.
+#   - cidb         -> internal `praktika_checks` (refined schema).
+#   - external_cidb-> the external staging ClickHouse, `praktika_checks` (refined).
+RESULT_EXPORT = [
+    {"destination": "s3_parquet", "bucket": S3_ARTIFACT_BUCKET, "prefix": "ci-results"},
+    {"destination": "legacy_cidb"},
+    {"destination": "cidb", "table": "praktika_checks"},
+    {
+        "destination": "external_cidb",
+        "secret": SECRET_CI_DB_CONNECTION_EXTERNAL,
+        "database": "default",
+        "table": "praktika_checks",
+    },
+]
 
 DEFAULT_LOCAL_TEST_WORKFLOW = "PR"
