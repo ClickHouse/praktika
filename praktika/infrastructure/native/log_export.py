@@ -35,8 +35,14 @@ Known limitations (documented rather than coded around):
     between timer ticks) is closed from two sides: praktika-controller runs a
     synchronous flush on its teardown path (``common.flush_component_logs``), and a
     baked shutdown-ordered unit (below / in the image recipe) ships one more window
-    on OS shutdown. A hard kill with no OS shutdown can still lose that window —
-    CloudWatch / console output remain the break-glass there.
+    on OS shutdown. The controller flush is the authoritative path (it runs while
+    everything is live); the shutdown unit is a deliberately simple best-effort
+    backstop — it is NOT ordered against each log producer's own teardown, so an
+    external OS shutdown can still miss records a producer writes while it is
+    gracefully stopping, and a hard kill with no OS shutdown loses the whole
+    window. Ordering the backstop against every producer would couple it to
+    per-pool unit names for a drain-tail on a path that is best-effort by design;
+    CloudWatch / console output remain the break-glass for both cases.
   * One Parquet object per source per flush => small-file growth. Fine for glob
     reads for months; raise ``flush_interval_sec`` or add a compaction timer
     later if the object count becomes a problem.
