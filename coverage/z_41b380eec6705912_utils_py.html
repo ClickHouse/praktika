@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>Coverage for praktika/utils.py: 39.17%</title>
+    <title>Coverage for praktika/utils.py: 40.00%</title>
     <link rel="icon" sizes="32x32" href="favicon_32_cb_c827f16f.png">
     <link rel="stylesheet" href="style_cb_4667309f.css" type="text/css">
     <script src="coverage_html_cb_54cfdca1.js" defer></script>
@@ -12,7 +12,7 @@
     <div class="content">
         <h1>
             <span class="text">Coverage for </span><b>praktika<span class="sep">/</span>utils.py</b>:
-            <span class="pc_cov">39.17%</span>
+            <span class="pc_cov">40.00%</span>
         </h1>
         <aside id="help_panel_wrapper">
             <input id="help_panel_state" type="checkbox">
@@ -56,10 +56,10 @@
         </aside>
         <h2>
             <span class="text">698 statements &nbsp;</span>
-            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">321<span class="text"> run</span></button>
-            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">377<span class="text"> missing</span></button>
+            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">327<span class="text"> run</span></button>
+            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">371<span class="text"> missing</span></button>
             <button type="button" class="exc show_exc button_toggle_exc" value="exc" data-shortcut="x" title="Toggle lines excluded">9<span class="text"> excluded</span></button>
-            <button type="button" class="par run show_par button_toggle_par" value="par" data-shortcut="p" title="Toggle lines partially run">33<span class="text"> partial</span></button>
+            <button type="button" class="par run show_par button_toggle_par" value="par" data-shortcut="p" title="Toggle lines partially run">35<span class="text"> partial</span></button>
         </h2>
         <p class="text">
             <a id="prevFileLink" class="nav" href="z_41b380eec6705912_usage_py.html">&#xab; prev</a> &nbsp; &nbsp;
@@ -67,7 +67,7 @@
             <a id="nextFileLink" class="nav" href="z_41b380eec6705912_validator_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-22 11:44 +0000
+            created at 2026-12-22 14:51 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -700,18 +700,18 @@
     <p class="pln"><span class="n"><a id="t616" href="#t616">616</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t617" href="#t617">617</a></span><span class="t">    <span class="op">@</span><span class="nam">staticmethod</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t618" href="#t618">618</a></span><span class="t">    <span class="key">def</span> <span class="nam">to_datetime</span><span class="op">(</span><span class="nam">value</span><span class="op">,</span> <span class="nam">input_format</span><span class="op">=</span><span class="str">&quot;unix&quot;</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t619" href="#t619">619</a></span><span class="t">        <span class="key">if</span> <span class="nam">input_format</span> <span class="op">==</span> <span class="str">&quot;unix&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t620" href="#t620">620</a></span><span class="t">            <span class="key">return</span> <span class="nam">datetime</span><span class="op">.</span><span class="nam">fromtimestamp</span><span class="op">(</span><span class="nam">value</span><span class="op">,</span> <span class="nam">timezone</span><span class="op">.</span><span class="nam">utc</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="par run show_par"><span class="n"><a id="t619" href="#t619">619</a></span><span class="t">        <span class="key">if</span> <span class="nam">input_format</span> <span class="op">==</span> <span class="str">&quot;unix&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"><span class="annotate short">619&#x202F;&#x219B;&#x202F;621</span><span class="annotate long">line 619 didn't jump to line 621 because the condition on line 619 was always true</span></span></p>
+    <p class="run"><span class="n"><a id="t620" href="#t620">620</a></span><span class="t">            <span class="key">return</span> <span class="nam">datetime</span><span class="op">.</span><span class="nam">fromtimestamp</span><span class="op">(</span><span class="nam">value</span><span class="op">,</span> <span class="nam">timezone</span><span class="op">.</span><span class="nam">utc</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t621" href="#t621">621</a></span><span class="t">        <span class="key">if</span> <span class="nam">input_format</span> <span class="op">==</span> <span class="str">&quot;iso&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t622" href="#t622">622</a></span><span class="t">            <span class="key">return</span> <span class="nam">datetime</span><span class="op">.</span><span class="nam">fromisoformat</span><span class="op">(</span><span class="nam">value</span><span class="op">.</span><span class="nam">replace</span><span class="op">(</span><span class="str">&quot;Z&quot;</span><span class="op">,</span> <span class="str">&quot;+00:00&quot;</span><span class="op">)</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t623" href="#t623">623</a></span><span class="t">        <span class="key">raise</span> <span class="nam">ValueError</span><span class="op">(</span><span class="fst">f&quot;</span><span class="fst">Unsupported datetime input format [</span><span class="op">{</span><span class="nam">input_format</span><span class="op">}</span><span class="fst">]</span><span class="fst">&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t624" href="#t624">624</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t625" href="#t625">625</a></span><span class="t">    <span class="op">@</span><span class="nam">staticmethod</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t626" href="#t626">626</a></span><span class="t">    <span class="key">def</span> <span class="nam">timestamp_to_str</span><span class="op">(</span><span class="nam">timestamp</span><span class="op">,</span> <span class="nam">input_format</span><span class="op">=</span><span class="str">&quot;unix&quot;</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t627" href="#t627">627</a></span><span class="t">        <span class="nam">dt</span> <span class="op">=</span> <span class="nam">Utils</span><span class="op">.</span><span class="nam">to_datetime</span><span class="op">(</span><span class="nam">timestamp</span><span class="op">,</span> <span class="nam">input_format</span><span class="op">=</span><span class="nam">input_format</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t628" href="#t628">628</a></span><span class="t">        <span class="key">if</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">tzinfo</span> <span class="key">is</span> <span class="key">not</span> <span class="key">None</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t629" href="#t629">629</a></span><span class="t">            <span class="nam">dt</span> <span class="op">=</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">astimezone</span><span class="op">(</span><span class="nam">timezone</span><span class="op">.</span><span class="nam">utc</span><span class="op">)</span><span class="op">.</span><span class="nam">replace</span><span class="op">(</span><span class="nam">tzinfo</span><span class="op">=</span><span class="key">None</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t630" href="#t630">630</a></span><span class="t">        <span class="key">return</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">strftime</span><span class="op">(</span><span class="str">&quot;%Y-%m-%d %H:%M:%S&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t627" href="#t627">627</a></span><span class="t">        <span class="nam">dt</span> <span class="op">=</span> <span class="nam">Utils</span><span class="op">.</span><span class="nam">to_datetime</span><span class="op">(</span><span class="nam">timestamp</span><span class="op">,</span> <span class="nam">input_format</span><span class="op">=</span><span class="nam">input_format</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="par run show_par"><span class="n"><a id="t628" href="#t628">628</a></span><span class="t">        <span class="key">if</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">tzinfo</span> <span class="key">is</span> <span class="key">not</span> <span class="key">None</span><span class="op">:</span>&nbsp;</span><span class="r"><span class="annotate short">628&#x202F;&#x219B;&#x202F;630</span><span class="annotate long">line 628 didn't jump to line 630 because the condition on line 628 was always true</span></span></p>
+    <p class="run"><span class="n"><a id="t629" href="#t629">629</a></span><span class="t">            <span class="nam">dt</span> <span class="op">=</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">astimezone</span><span class="op">(</span><span class="nam">timezone</span><span class="op">.</span><span class="nam">utc</span><span class="op">)</span><span class="op">.</span><span class="nam">replace</span><span class="op">(</span><span class="nam">tzinfo</span><span class="op">=</span><span class="key">None</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t630" href="#t630">630</a></span><span class="t">        <span class="key">return</span> <span class="nam">dt</span><span class="op">.</span><span class="nam">strftime</span><span class="op">(</span><span class="str">&quot;%Y-%m-%d %H:%M:%S&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t631" href="#t631">631</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t632" href="#t632">632</a></span><span class="t">    <span class="op">@</span><span class="nam">staticmethod</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t633" href="#t633">633</a></span><span class="t">    <span class="key">def</span> <span class="nam">get_failed_tests_number</span><span class="op">(</span><span class="nam">description</span><span class="op">:</span> <span class="nam">str</span><span class="op">)</span> <span class="op">-&gt;</span> <span class="nam">Optional</span><span class="op">[</span><span class="nam">int</span><span class="op">]</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
@@ -1330,7 +1330,7 @@
             <a class="nav" href="z_41b380eec6705912_validator_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-22 11:44 +0000
+            created at 2026-12-22 14:51 +0000
         </p>
     </div>
 </footer>
