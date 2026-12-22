@@ -239,6 +239,12 @@ workflow = Workflow.Config(
     secrets=[
         Secret.Config(name=Settings.SECRET_CI_DB_CONNECTION, type=Secret.Type.AWS_SSM_PARAMETER),
         Secret.Config(name=Settings.SECRET_DOCKER_REGISTRY, type=Secret.Type.AWS_SSM_PARAMETER),
+        # external result-export CIDB (result_export external_cidb), when configured
+        *(
+            [Secret.Config(name=Settings.SECRET_CI_DB_CONNECTION_EXTERNAL, type=Secret.Type.AWS_SSM_PARAMETER)]
+            if Settings.SECRET_CI_DB_CONNECTION_EXTERNAL
+            else []
+        ),
     ],
     enable_report=True,
     enable_cache=True,

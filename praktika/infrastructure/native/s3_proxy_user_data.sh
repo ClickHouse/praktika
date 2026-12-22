@@ -166,6 +166,9 @@ install -d /etc/caddy
 : > /etc/caddy/cidb.env
 __cidb_resolve() {
   local secret="$1" pk="$2" ovr="$3" blob scheme auth host user pass
+  # Suppress tracing: the decrypted blob (and any password in it) must not land
+  # in the cloud-init / EC2 console trace. Mirrors the Tailscale-secret block.
+  { set +x; } 2>/dev/null
   blob=$(aws ssm get-parameter --with-decryption --name "$secret" --query Parameter.Value --output text 2>/dev/null || true)
   scheme=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"(https?)://.*#\1#p'); : "${scheme:=http}"
   auth=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"https?://([^"/]+).*#\1#p')
@@ -180,6 +183,8 @@ __cidb_resolve() {
     echo "CIDB_${pk}_HOST=${host}"
     echo "CIDB_${pk}_USER=${user}"
     echo "CIDB_${pk}_KEY=${pass}"; } >> /etc/caddy/cidb.env
+  blob= pass=
+  { set -x; } 2>/dev/null
 }
 __CIDB_RESOLVE_CALLS__
 

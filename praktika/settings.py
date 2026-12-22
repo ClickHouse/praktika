@@ -250,6 +250,10 @@ class _Settings:
     # auth header" — runners rely on the server-side <no_password/> ACL
     # gated by VPC CIDR.
     SECRET_CI_DB_CONNECTION: str = ""
+    # Optional SSM secret for an external result-export CIDB (result_export
+    # external_cidb destination). Registered as a workflow secret / runner SSM
+    # grant when set, so runners can resolve it.
+    SECRET_CI_DB_CONNECTION_EXTERNAL: str = ""
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
 
@@ -334,6 +338,7 @@ _USER_DEFINED_SETTINGS = [
     "DOCKER_LAYER_COMPRESSION_LEVEL",
     "READY_FOR_MERGE_CUSTOM_STATUS_NAME",
     "SECRET_CI_DB_CONNECTION",
+    "SECRET_CI_DB_CONNECTION_EXTERNAL",
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
     "RESULT_EXPORT",
