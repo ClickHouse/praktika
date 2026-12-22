@@ -102,6 +102,11 @@ class S3Proxy:
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
     max_debug_sessions: int = 5
+    # SSM param name of the CIDB connection blob ({"url":"http://<ip>:8123",...}).
+    # When set, the proxy adds a Caddy /cidb/* route that reverse-proxies to that
+    # ClickHouse as the read-only `reader` user — so tailnet users get SELECT /
+    # the /play UI with no AWS or ClickHouse credentials. Empty => no CIDB route.
+    cidb_connection_secret: str = ""
     # What the node pip-installs at boot so the signer and the live-debug wrapper
     # can run as modules (no inlining). Passed verbatim to `pip install`, so it
     # accepts any install spec:
@@ -215,6 +220,18 @@ class S3Proxy:
                 ],
             }
         ]
+        if self.cidb_connection_secret:
+            # Read the CIDB connection blob at boot to resolve the /cidb route's
+            # upstream ClickHouse host (the proxy injects the read-only `reader`
+            # user; it never needs a ClickHouse password).
+            statements.append(
+                {
+                    "Sid": "ReadCIDBConnection",
+                    "Effect": "Allow",
+                    "Action": ["ssm:GetParameter"],
+                    "Resource": [_ssm_parameter_arn(self.cidb_connection_secret)],
+                }
+            )
         bucket_arns = _bucket_read_arns(self.proxied_buckets)
         if bucket_arns:
             statements.append(
@@ -287,6 +304,7 @@ class S3Proxy:
             log_export_block=log_export_block,
             list_prefixes=self.list_prefixes,
             max_debug_sessions=self.max_debug_sessions,
+            cidb_connection_secret=self.cidb_connection_secret,
         )
 
     def _build_log_export(self) -> LogExport:

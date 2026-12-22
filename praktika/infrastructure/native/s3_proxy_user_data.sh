@@ -157,6 +157,22 @@ install -d /etc/caddy
 # does not create the home, and Caddy writes state (e.g. its local CA) there.
 install -d -o caddy -g caddy /var/lib/caddy /var/log/caddy
 
+# --- CIDB read route upstream: resolve the ClickHouse host:port from the
+#     connection blob in SSM so Caddy can reverse-proxy /cidb/* -> ClickHouse
+#     :8123 (as the read-only `reader` user). Fail-safe: on any failure fall
+#     back to a dead port, so a missing/unreachable CIDB degrades only /cidb and
+#     never Caddy startup or the S3 report serving.
+CIDB_SECRET="__CIDB_SECRET__"
+CIDB_UPSTREAM=""
+if [ -n "$CIDB_SECRET" ]; then
+  CIDB_BLOB=$(aws ssm get-parameter --with-decryption --name "$CIDB_SECRET" \
+    --query Parameter.Value --output text 2>/dev/null || true)
+  CIDB_UPSTREAM=$(printf '%s' "$CIDB_BLOB" \
+    | sed -nE 's#.*"url"[[:space:]]*:[[:space:]]*"https?://([^"/]+).*#\1#p')
+fi
+: "${CIDB_UPSTREAM:=127.0.0.1:9}"
+echo "CIDB_UPSTREAM=$CIDB_UPSTREAM" > /etc/caddy/cidb.env
+
 cat > /etc/caddy/Caddyfile <<'CADDY'
 {
 	admin off
@@ -184,6 +200,18 @@ cat > /etc/caddy/Caddyfile <<'CADDY'
 	handle /term* {
 		reverse_proxy 127.0.0.1:7681
 	}
+	# Read-only ClickHouse over the tailnet: /cidb/* -> the CIDB :8123 as the
+	# `reader` user (readonly=2, no writes). Path-specific so it wins over the
+	# GET/HEAD->signer rule below (like /term*). handle_path strips /cidb, so
+	# /cidb/play -> /play and /cidb/?query=... -> /?query=... Any client-sent
+	# ClickHouse auth is overridden with the injected reader user. Upstream is
+	# resolved at boot into /etc/caddy/cidb.env (dead-port fallback if unset).
+	handle_path /cidb/* {
+		reverse_proxy {$CIDB_UPSTREAM} {
+			header_up X-ClickHouse-User reader
+			header_up -X-ClickHouse-Key
+		}
+	}
 	@get_head method GET HEAD
 	handle @get_head {
 		reverse_proxy 127.0.0.1:8081
@@ -203,6 +231,9 @@ Wants=network-online.target
 [Service]
 User=caddy
 Group=caddy
+# CIDB_UPSTREAM for the /cidb reverse_proxy, resolved from SSM at boot. Optional
+# (leading -): absent file just leaves the dead-port fallback written above.
+EnvironmentFile=-/etc/caddy/cidb.env
 ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 Restart=always

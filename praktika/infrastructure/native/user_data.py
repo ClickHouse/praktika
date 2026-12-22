@@ -46,6 +46,7 @@ def s3_proxy_user_data(
     log_export_block,
     list_prefixes=(),
     max_debug_sessions=5,
+    cidb_connection_secret="",
 ):
     """Render the S3 report proxy bootstrap script.
 
@@ -69,6 +70,7 @@ def s3_proxy_user_data(
         "__PRAKTIKA_WHL__",
         "__LOG_EXPORT_BLOCK__",
         "__MAX_DEBUG_SESSIONS__",
+        "__CIDB_SECRET__",
     )
     for ph in placeholders:
         if ph not in template:
@@ -85,6 +87,7 @@ def s3_proxy_user_data(
         # Spliced verbatim (the sink renders a full bash block or "").
         .replace("__LOG_EXPORT_BLOCK__", log_export_block)
         .replace("__MAX_DEBUG_SESSIONS__", str(int(max_debug_sessions)))
+        .replace("__CIDB_SECRET__", cidb_connection_secret or "")
     )
     # EC2 caps user_data at 16 KiB raw (pre-base64). With the Python payloads now
     # installed from the wheel this is comfortable, but keep the guard as cheap
