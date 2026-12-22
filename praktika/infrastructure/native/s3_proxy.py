@@ -57,6 +57,11 @@ class ProxiedCIDB:
     path: str
     secret: str
     user: str = ""
+    # False: served on the tailnet (tailscale serve :443) — for read endpoints.
+    # True: served ONLY on the VPC-internal listener (bound to the private IP,
+    # SG-restricted to the shared VPC SG), never via tailscale — for a write
+    # endpoint, so only in-VPC runners can reach it, not tailnet users.
+    internal: bool = False
 
 
 @dataclass
@@ -129,10 +134,14 @@ class S3Proxy:
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
     max_debug_sessions: int = 5
-    # ClickHouse DBs to serve read-only over the tailnet (see ProxiedCIDB). Each
-    # becomes a /{path}/ query endpoint + /{path}/play UI, no AWS/ClickHouse login
-    # for the tailnet user. Empty => no CIDB routes.
+    # ClickHouse DBs to serve over the tailnet (see ProxiedCIDB). Each becomes a
+    # /{path}/ query endpoint + /{path}/play UI, no AWS/ClickHouse login. Entries
+    # with internal=True are served only on the VPC-internal listener below.
     proxied_cidbs: List[ProxiedCIDB] = field(default_factory=list)
+    # TCP port of the VPC-internal Caddy listener (bound to the instance's private
+    # IP, SG-restricted) that serves the internal=True CIDB routes. Only used when
+    # at least one proxied CIDB is internal.
+    internal_cidb_port: int = 9009
     # What the node pip-installs at boot so the signer and the live-debug wrapper
     # can run as modules (no inlining). Passed verbatim to `pip install`, so it
     # accepts any install spec:
@@ -334,8 +343,9 @@ class S3Proxy:
             list_prefixes=self.list_prefixes,
             max_debug_sessions=self.max_debug_sessions,
             proxied_cidbs=[
-                (c.path, c.secret, c.user) for c in self.proxied_cidbs
+                (c.path, c.secret, c.user, c.internal) for c in self.proxied_cidbs
             ],
+            internal_cidb_port=self.internal_cidb_port,
         )
 
     def _build_log_export(self) -> LogExport:
@@ -400,23 +410,31 @@ class S3Proxy:
         if not sg_ids:
             raise ValueError("S3Proxy has no resolvable security groups")
 
+        # tcp/22 for the proxy->runner SSH jump; the internal CIDB write port
+        # (when any internal CIDB is configured) so in-VPC runners can reach the
+        # VPC-internal listener. Both are self-referencing on the shared SG, so
+        # they never open anything to the tailnet.
+        ports = [22]
+        if any(c.internal for c in self.proxied_cidbs):
+            ports.append(self.internal_cidb_port)
         ec2 = aws_client("ec2", self.region, "s3-proxy")
         for sg_id in sg_ids:
-            try:
-                ec2.authorize_security_group_ingress(
-                    GroupId=sg_id,
-                    IpPermissions=[
-                        {
-                            "IpProtocol": "tcp",
-                            "FromPort": 22,
-                            "ToPort": 22,
-                            "UserIdGroupPairs": [{"GroupId": sg_id}],
-                        }
-                    ],
-                )
-                print(f"Authorized tcp/22 on {sg_id} from {sg_id}")
-            except ec2.exceptions.ClientError as e:
-                if "InvalidPermission.Duplicate" in str(e):
-                    print(f"Ingress tcp/22 on {sg_id} already present")
-                else:
-                    raise
+            for port in ports:
+                try:
+                    ec2.authorize_security_group_ingress(
+                        GroupId=sg_id,
+                        IpPermissions=[
+                            {
+                                "IpProtocol": "tcp",
+                                "FromPort": port,
+                                "ToPort": port,
+                                "UserIdGroupPairs": [{"GroupId": sg_id}],
+                            }
+                        ],
+                    )
+                    print(f"Authorized tcp/{port} on {sg_id} from {sg_id}")
+                except ec2.exceptions.ClientError as e:
+                    if "InvalidPermission.Duplicate" in str(e):
+                        print(f"Ingress tcp/{port} on {sg_id} already present")
+                    else:
+                        raise

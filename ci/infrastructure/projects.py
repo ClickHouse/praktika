@@ -490,7 +490,8 @@ _s3_proxy = Components.S3Proxy(
     # for the tailnet client — the proxy holds the credential).
     #   /cidb/           -> internal CIDB, read-only `reader` (passwordless by VPC)
     #   /cidb-ext/       -> external staging CH, read-only `play` user
-    #   /cidb-ext-write/ -> external staging CH, writer from the blob (INSERT) —
+    #   /cidb-ext-write/ -> external staging CH, writer from the blob (INSERT),
+    #                       internal=True => VPC-only (runners), NOT via tailscale.
     #                       placeholder creds in praktika-cidb-external-writer;
     #                       set the real writer user/password + create the table.
     proxied_cidbs=[
@@ -501,7 +502,9 @@ _s3_proxy = Components.S3Proxy(
             path="cidb-ext", secret="praktika-cidb-external-reader"
         ),
         Components.S3Proxy.CIDB(
-            path="cidb-ext-write", secret="praktika-cidb-external-writer"
+            path="cidb-ext-write",
+            secret="praktika-cidb-external-writer",
+            internal=True,
         ),
     ],
 )

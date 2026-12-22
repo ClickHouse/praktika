@@ -5,47 +5,68 @@ from pathlib import Path
 _HERE = Path(__file__).parent
 
 
-def _render_proxied_cidbs(proxied_cidbs):
-    """Render (resolve_calls_bash, caddy_route_block) for the proxied CIDB list.
+def _caddy_cidb_route(path, pk, play_scheme):
+    """One CIDB's Caddy routes: /{path}/* -> upstream (injecting the read/write
+    user) and /{path}/play -> pin Play's server URL. ``play_scheme`` is the URL
+    scheme Play should target (https on the tailnet site, http on the internal
+    VPC site). Tabs match a site block (one tab for a handle, nested deeper)."""
+    return "\n".join(
+        [
+            f"\thandle /{path}/play {{",
+            "\t\t@has_url query url=*",
+            "\t\thandle @has_url {",
+            "\t\t\trewrite * /play",
+            f"\t\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
+            f"\t\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
+            f"\t\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
+            f"\t\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
+            "\t\t\t}",
+            "\t\t}",
+            "\t\thandle {",
+            f"\t\t\tredir * {play_scheme}://{{host}}/{path}/play?url={play_scheme}://{{host}}/{path}/ 302",
+            "\t\t}",
+            "\t}",
+            f"\thandle_path /{path}/* {{",
+            f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
+            f"\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
+            f"\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
+            f"\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
+            "\t\t}",
+            "\t}",
+        ]
+    )
 
-    ``proxied_cidbs`` is a list of ``(path, secret, user)``. Each becomes a boot
-    ``__cidb_resolve`` call (writes the upstream/user/key into cidb.env) plus a
-    Caddy ``/{path}/`` route + ``/{path}/play`` redirect. Returns ("", "") for an
-    empty list."""
-    calls = []
-    routes = []
-    for path, secret, user in proxied_cidbs or ():
+
+def _render_proxied_cidbs(proxied_cidbs, internal_port):
+    """Render (resolve_calls_bash, tailnet_route_block, internal_site_block).
+
+    ``proxied_cidbs`` is a list of ``(path, secret, user, internal)``. Each gets a
+    boot ``__cidb_resolve`` call; tailnet (``internal=False``) routes go into the
+    main :8080 site, internal (``internal=True``) routes into a separate Caddy
+    site bound to the instance's private IP (``{$PROXY_PRIVATE_IP}:<port>``),
+    SG-restricted and NOT fronted by tailscale serve — so only in-VPC runners
+    reach it, never the tailnet."""
+    calls, tailnet, internal = [], [], []
+    for path, secret, user, is_internal in proxied_cidbs or ():
         pk = re.sub(r"[^A-Za-z0-9]", "_", path).upper()
-        calls.append(f"__cidb_resolve {shlex.quote(secret)} {pk} {shlex.quote(user or '')}")
-        # Tabs match the :8080 site block (one tab for a handle, nested deeper).
-        routes.append(
-            "\n".join(
-                [
-                    f"\thandle /{path}/play {{",
-                    "\t\t@has_url query url=*",
-                    "\t\thandle @has_url {",
-                    "\t\t\trewrite * /play",
-                    f"\t\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
-                    f"\t\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
-                    f"\t\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
-                    f"\t\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
-                    "\t\t\t}",
-                    "\t\t}",
-                    "\t\thandle {",
-                    f"\t\t\tredir * https://{{host}}/{path}/play?url=https://{{host}}/{path}/ 302",
-                    "\t\t}",
-                    "\t}",
-                    f"\thandle_path /{path}/* {{",
-                    f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
-                    f"\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
-                    f"\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
-                    f"\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
-                    "\t\t}",
-                    "\t}",
-                ]
-            )
+        calls.append(
+            f"__cidb_resolve {shlex.quote(secret)} {pk} {shlex.quote(user or '')}"
         )
-    return "\n".join(calls), "\n".join(routes)
+        if is_internal:
+            internal.append(_caddy_cidb_route(path, pk, "http"))
+        else:
+            tailnet.append(_caddy_cidb_route(path, pk, "https"))
+    internal_site = ""
+    if internal:
+        internal_site = "\n".join(
+            [
+                f"{{$PROXY_PRIVATE_IP}}:{int(internal_port)} {{",
+                "\tbind {$PROXY_PRIVATE_IP}",
+                "\n".join(internal),
+                "}",
+            ]
+        )
+    return "\n".join(calls), "\n".join(tailnet), internal_site
 
 
 def cidb_user_data(vpc_cidr, admin_password_ssm_name, replica_name):
@@ -92,6 +113,7 @@ def s3_proxy_user_data(
     list_prefixes=(),
     max_debug_sessions=5,
     proxied_cidbs=(),
+    internal_cidb_port=9009,
 ):
     """Render the S3 report proxy bootstrap script.
 
@@ -117,8 +139,11 @@ def s3_proxy_user_data(
         "__MAX_DEBUG_SESSIONS__",
         "__CIDB_RESOLVE_CALLS__",
         "__CIDB_ROUTE_BLOCK__",
+        "__CIDB_INTERNAL_SITE__",
     )
-    cidb_resolve_calls, cidb_route_block = _render_proxied_cidbs(proxied_cidbs)
+    cidb_resolve_calls, cidb_route_block, cidb_internal_site = _render_proxied_cidbs(
+        proxied_cidbs, internal_cidb_port
+    )
     for ph in placeholders:
         if ph not in template:
             raise RuntimeError(f"s3_proxy_user_data.sh is missing {ph}")
@@ -136,6 +161,7 @@ def s3_proxy_user_data(
         .replace("__MAX_DEBUG_SESSIONS__", str(int(max_debug_sessions)))
         .replace("__CIDB_RESOLVE_CALLS__", cidb_resolve_calls)
         .replace("__CIDB_ROUTE_BLOCK__", cidb_route_block)
+        .replace("__CIDB_INTERNAL_SITE__", cidb_internal_site)
     )
     # EC2 caps user_data at 16 KiB raw (pre-base64). With the Python payloads now
     # installed from the wheel this is comfortable, but keep the guard as cheap

@@ -164,6 +164,13 @@ install -d -o caddy -g caddy /var/lib/caddy /var/log/caddy
 #     the S3 report serving.
 install -d /etc/caddy
 : > /etc/caddy/cidb.env
+# Private IP for the VPC-internal CIDB listener (bound to this address, not the
+# tailscale interface, so internal routes are reachable from the VPC only).
+# Fail-safe: loopback if IMDS is unavailable, so Caddy still starts.
+_IMDS_TOK=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+PROXY_PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $_IMDS_TOK" http://169.254.169.254/latest/meta-data/local-ipv4 2>/dev/null)
+: "${PROXY_PRIVATE_IP:=127.0.0.1}"
+echo "PROXY_PRIVATE_IP=$PROXY_PRIVATE_IP" >> /etc/caddy/cidb.env
 __cidb_resolve() {
   local secret="$1" pk="$2" ovr="$3" blob scheme auth host user pass
   # Suppress tracing: the decrypted blob (and any password in it) must not land
@@ -231,6 +238,10 @@ __CIDB_ROUTE_BLOCK__
 		respond 405
 	}
 }
+# VPC-internal listener (bound to the private IP, NOT the tailscale interface, so
+# it is never reachable via tailscale serve). Serves the internal=True CIDB
+# routes to in-VPC runners only (SG-restricted). Empty when there are none.
+__CIDB_INTERNAL_SITE__
 CADDY
 
 cat > /etc/systemd/system/caddy.service <<UNIT
