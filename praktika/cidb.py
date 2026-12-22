@@ -34,7 +34,12 @@ class CIDB:
         # Falsy user/passwd (None, empty string, JSON null) means "send no
         # auth header" — used when the runner-facing CH user is configured
         # with <no_password/> + a network ACL on the server side.
-        self.url = url
+        # Normalize to a trailing slash: POSTs append `?query=...`, so the path
+        # must end in `/`. A bare path (e.g. an S3-proxy route `.../cidb-ext-write`)
+        # would otherwise not match the proxy's `/<path>/*` route and silently
+        # return an empty 200 — a lost insert. Harmless for a host-only URL
+        # (`http://host:8123` -> `http://host:8123/`, the ClickHouse root).
+        self.url = (url.rstrip("/") + "/") if url else url
         self.auth = {}
         if user:
             self.auth["X-ClickHouse-User"] = user
@@ -172,8 +177,9 @@ GROUP BY day
 ORDER BY day DESC
 """
 
-        # Compose base URL, optionally attaching user parameter
-        base = url or self.url or ""
+        # Compose base URL, optionally attaching user parameter. rstrip the
+        # normalized trailing slash so "{base}/play" / "{base}#query" stay clean.
+        base = (url or self.url or "").rstrip("/")
         if user:
             sep = "&" if "?" in base else "?"
             base = f"{base}/play{sep}user={urllib.parse.quote(user, safe='')}&run=1"
