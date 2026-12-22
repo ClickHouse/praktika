@@ -76,6 +76,25 @@ def test_lambda_source_fingerprint_tracks_file_content(tmp_path):
     assert before != after
 
 
+def test_report_page_fingerprint_tracks_destination_name(tmp_path, monkeypatch):
+    # Renaming the destination key (HTML_PAGE_NAME) with the source HTML
+    # unchanged must bust the digest, so the incremental deploy re-uploads the
+    # page under its new name instead of skipping it and orphaning the old one.
+    from praktika.infrastructure.report_page import ReportPage
+    from praktika.settings import Settings
+
+    src = tmp_path / "page.html"
+    src.write_text("<html>unchanged</html>\n")
+    cfg = ReportPage.Config(path=str(src), bucket_name="some-bucket")
+    _fp = CloudInfrastructure.Config._report_page_fingerprint
+
+    monkeypatch.setattr(Settings, "HTML_PAGE_NAME", "praktika.html")
+    before = _digest(cfg, _fp(cfg))
+    monkeypatch.setattr(Settings, "HTML_PAGE_NAME", "report.html")  # rename only
+    after = _digest(cfg, _fp(cfg))
+    assert before != after
+
+
 def test_launch_template_references_image_builder_by_name_not_content():
     # An LT digests its image builder by name only (the builder has its own
     # manifest entry); the builder's unrelated internals must not perturb the

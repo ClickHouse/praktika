@@ -1507,6 +1507,14 @@ class CloudInfrastructure:
             self._validate_min_praktika_version()
             self._verify_account()
 
+            # Infra provisioning always targets real S3. Pin it so a stale
+            # ci/tmp/environment.json (LOCAL_RUN=true) left by a prior `--local`
+            # dev run can't silently divert report-page / artifact uploads to the
+            # local filesystem while reporting success.
+            from ..s3 import S3
+
+            S3.set_force_remote(True)
+
             only_set = {
                 s.strip().lower()
                 for s in (only or [])
@@ -2407,10 +2415,19 @@ class CloudInfrastructure:
         @classmethod
         def _report_page_fingerprint(cls, cfg) -> str:
             """Fingerprint the HTML a ReportPage uploads, plus the optional local
-            favicon it also uploads."""
+            favicon it also uploads, AND the destination it lands at.
+
+            The destination key (``Settings.HTML_PAGE_NAME``) and bucket
+            (``cfg.bucket_name``/``Settings.S3_REPORT_BUCKET``) are part of the
+            deployed state: a rename — e.g. the default page name moving from
+            ``praktika.html`` to ``report.html`` — leaves the source HTML
+            unchanged, so without folding the destination in the digest matches
+            and the incremental deploy skips the re-upload, orphaning the old
+            object. Fold it in so a rename invalidates the manifest entry."""
             import os
 
             files = [getattr(cfg, "path", "") or ""]
+            dest = getattr(cfg, "bucket_name", "") or ""
             try:
                 from ..settings import Settings
 
@@ -2419,9 +2436,12 @@ class CloudInfrastructure:
                 )
                 if os.path.isfile(fav):
                     files.append(fav)
+                dest = dest or Settings.S3_REPORT_BUCKET or ""
+                dest = f"{dest}|{Settings.HTML_PAGE_NAME}"
             except Exception:
                 pass
-            return cls._file_content_digest([f for f in files if f])
+            content = cls._file_content_digest([f for f in files if f])
+            return f"{content}|{dest}"
 
         # Orphan teardown (terraform-style): a component dropped from the config
         # is in the manifest but no longer in `all_keys`. These are torn down in
