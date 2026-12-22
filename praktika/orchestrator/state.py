@@ -2058,22 +2058,36 @@ class WorkflowState:
         exporters = build_result_exporters(self.workflow)
         if not exporters:
             return
-        max_run_attempt = max(
-            (int((r.ext or {}).get("run_attempt") or 1) for r in summary.results),
-            default=1,
-        )
-        usage = dict(
-            pipeline_utilization=PipelineUtilization.from_dict(
-                summary.ext.get("pipeline_utilization", {})
-            ),
-            storage_usage=StorageUsage.from_dict(summary.ext.get("storage_usage", {})),
-            compute_usage=ComputeUsage.from_dict(summary.ext.get("compute_usage", {})),
-            job_counts=self._pipeline_job_counts(summary.results),
-            start_time=summary.start_time,
-            duration_s=summary.update_duration().duration,
-            workflow_status=summary.status,
-            run_attempt=max_run_attempt,
-        )
+
+        def _coerce(cls, v):
+            # On the orchestrator path summary.ext holds the live usage OBJECTS
+            # (update_workflow_results_inmem with replace_usage=True), but dicts
+            # when read back from fs — accept both (from_dict on an object would
+            # raise "argument after ** must be a mapping").
+            if isinstance(v, cls):
+                return v
+            return cls.from_dict(v or {})
+
+        try:
+            max_run_attempt = max(
+                (int((r.ext or {}).get("run_attempt") or 1) for r in summary.results),
+                default=1,
+            )
+            usage = dict(
+                pipeline_utilization=_coerce(
+                    PipelineUtilization, summary.ext.get("pipeline_utilization")
+                ),
+                storage_usage=_coerce(StorageUsage, summary.ext.get("storage_usage")),
+                compute_usage=_coerce(ComputeUsage, summary.ext.get("compute_usage")),
+                job_counts=self._pipeline_job_counts(summary.results),
+                start_time=summary.start_time,
+                duration_s=summary.update_duration().duration,
+                workflow_status=summary.status,
+                run_attempt=max_run_attempt,
+            )
+        except Exception as e:
+            print(f"ERROR: failed to build workflow usage, skipping export: {e}")
+            return
         for exporter in exporters:
             ok, note = exporter.is_configured()
             if not ok:

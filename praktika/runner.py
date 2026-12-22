@@ -1472,30 +1472,39 @@ class Runner:
                 # orchestrator stamps each job's attempt into its result ext.
                 from .result_export import build_result_exporters
 
-                max_run_attempt = max(
-                    (
-                        int((r.ext or {}).get("run_attempt") or 1)
-                        for r in workflow_result.results
-                    ),
-                    default=1,
-                )
-                usage = dict(
-                    pipeline_utilization=PipelineUtilization.from_dict(
-                        workflow_result.ext.get("pipeline_utilization", {})
-                    ),
-                    storage_usage=StorageUsage.from_dict(
-                        workflow_result.ext.get("storage_usage", {})
-                    ),
-                    compute_usage=ComputeUsage.from_dict(
-                        workflow_result.ext.get("compute_usage", {})
-                    ),
-                    job_counts=self._pipeline_job_counts(workflow_result.results),
-                    start_time=workflow_result.start_time,
-                    duration_s=workflow_result.update_duration().duration,
-                    workflow_status=workflow_result.status,
-                    run_attempt=max_run_attempt,
-                )
-                for exporter in build_result_exporters(workflow):
+                def _coerce(cls, v):
+                    # ext may hold a dict (fs) or a live usage object; accept both.
+                    return v if isinstance(v, cls) else cls.from_dict(v or {})
+
+                try:
+                    max_run_attempt = max(
+                        (
+                            int((r.ext or {}).get("run_attempt") or 1)
+                            for r in workflow_result.results
+                        ),
+                        default=1,
+                    )
+                    usage = dict(
+                        pipeline_utilization=_coerce(
+                            PipelineUtilization,
+                            workflow_result.ext.get("pipeline_utilization"),
+                        ),
+                        storage_usage=_coerce(
+                            StorageUsage, workflow_result.ext.get("storage_usage")
+                        ),
+                        compute_usage=_coerce(
+                            ComputeUsage, workflow_result.ext.get("compute_usage")
+                        ),
+                        job_counts=self._pipeline_job_counts(workflow_result.results),
+                        start_time=workflow_result.start_time,
+                        duration_s=workflow_result.update_duration().duration,
+                        workflow_status=workflow_result.status,
+                        run_attempt=max_run_attempt,
+                    )
+                except Exception as e:
+                    print(f"WARNING: failed to build workflow usage: {e}")
+                    usage = None
+                for exporter in build_result_exporters(workflow) if usage else []:
                     ok, note = exporter.is_configured()
                     if not ok:
                         print(note)
@@ -1504,7 +1513,7 @@ class Runner:
                         exporter.export_workflow_usage(usage)
                     except Exception as e:
                         print(
-                            f"ERROR: Failed to insert workflow usage into "
+                            f"WARNING: failed to insert workflow usage into "
                             f"[{exporter.label}]: {e}"
                         )
 

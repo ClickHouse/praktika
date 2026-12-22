@@ -88,23 +88,29 @@ class ResultExport:
     label: str = ""  # display label when several share a destination
 
 
+def _as_result_export(item) -> Optional["ResultExport"]:
+    """One config item → ResultExport. Accepts a ResultExport, a destination
+    string, or a plain dict (projects use dicts so ``ci/settings`` stays
+    import-free — the controller reads that file without praktika installed)."""
+    if isinstance(item, ResultExport):
+        return item
+    if isinstance(item, str):
+        return ResultExport(item)
+    if isinstance(item, dict):
+        return ResultExport(**item)
+    return None
+
+
 def normalize_result_export(value) -> List["ResultExport"]:
-    """Accept ``None`` / a destination string / a :class:`ResultExport` / a list
-    of those → a list of :class:`ResultExport`. ``None`` maps to ``[]`` (the
-    caller supplies the default)."""
+    """Accept ``None`` / a destination string / a :class:`ResultExport` / a dict
+    / a list of those → a list of :class:`ResultExport`. ``None`` maps to ``[]``
+    (the caller supplies the default)."""
     if value is None:
         return []
-    if isinstance(value, ResultExport):
-        return [value]
-    if isinstance(value, str):
-        return [ResultExport(value)]
-    out: List[ResultExport] = []
-    for item in value:
-        if isinstance(item, ResultExport):
-            out.append(item)
-        elif isinstance(item, str):
-            out.append(ResultExport(item))
-    return out
+    single = _as_result_export(value)
+    if single is not None:
+        return [single]
+    return [r for r in (_as_result_export(i) for i in value) if r is not None]
 
 
 # --------------------------------------------------------------------------- #
