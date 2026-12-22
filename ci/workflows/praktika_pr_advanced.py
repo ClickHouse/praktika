@@ -239,12 +239,11 @@ workflow = Workflow.Config(
     secrets=[
         Secret.Config(name=Settings.SECRET_CI_DB_CONNECTION, type=Secret.Type.AWS_SSM_PARAMETER),
         Secret.Config(name=Settings.SECRET_DOCKER_REGISTRY, type=Secret.Type.AWS_SSM_PARAMETER),
-        # external result-export CIDB (result_export external_cidb), when configured
-        *(
-            [Secret.Config(name=Settings.SECRET_CI_DB_CONNECTION_EXTERNAL, type=Secret.Type.AWS_SSM_PARAMETER)]
-            if Settings.SECRET_CI_DB_CONNECTION_EXTERNAL
-            else []
-        ),
+        # NB: the external result-export CIDB secret is NOT registered here. The
+        # `external_cidb` exporter fetches it directly via SSM using the runner
+        # IAM allow-list (_RUNNER_ALLOWED_SSM_PARAMETERS), so no workflow Secret is
+        # needed — and keeping Settings.SECRET_CI_DB_CONNECTION_EXTERNAL out of the
+        # workflow file lets an older praktika import it without the new field.
     ],
     enable_report=True,
     enable_cache=True,
