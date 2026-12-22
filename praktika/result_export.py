@@ -67,10 +67,6 @@ S3_PARQUET = "s3_parquet"
 LEGACY_CIDB = "legacy_cidb"
 _DESTINATIONS = (CIDB, EXTERNAL_CIDB, S3_PARQUET, LEGACY_CIDB)
 
-# Bumped when the row schema changes; written to the `schema_version` column so a
-# consumer can tell producer generations apart.
-SCHEMA_VERSION = 1
-
 
 @dataclasses.dataclass
 class ResultExport:
@@ -140,6 +136,7 @@ class ResultRecord:
     failure_fingerprint: str
     raw_text: str
     report_url: str
+    run_url: str
     change_url: str
     base_ref: str
     base_repo: str
@@ -147,7 +144,6 @@ class ResultRecord:
     head_repo: str
     instance_type: str
     instance_id: str
-    schema_version: int
     attributes: dict = dataclasses.field(default_factory=dict)
 
 
@@ -159,9 +155,9 @@ _PARQUET_SCHEMA = (
     "test_status String, job_duration_ms Nullable(UInt64), "
     "test_duration_ms Nullable(UInt64), started_at String, "
     "failure_fingerprint String, raw_text String, report_url String, "
-    "change_url String, base_ref String, base_repo String, head_ref String, "
+    "run_url String, change_url String, base_ref String, base_repo String, head_ref String, "
     "head_repo String, instance_type String, instance_id String, "
-    "schema_version UInt16, attributes String"
+    "attributes String"
 )
 
 _RE_HEX = re.compile(r"0x[0-9a-fA-F]+|\b[0-9a-fA-F]{8,}\b")
@@ -217,6 +213,9 @@ def build_result_rows(result: Result, result_name_for_cidb: str) -> List[dict]:
         failure_fingerprint=failure_fingerprint(result.status, result.info),
         raw_text=result.info,
         report_url=Info().get_job_report_url(),
+        # Top/run report — the native-engine equivalent of the old GHA task_url
+        # (a stable link to the whole run, same on every row).
+        run_url=Info().get_report_url(),
         change_url=env.CHANGE_URL or env.COMMIT_URL,
         base_ref=env.BASE_BRANCH,
         base_repo=env.REPOSITORY,
@@ -224,7 +223,6 @@ def build_result_rows(result: Result, result_name_for_cidb: str) -> List[dict]:
         head_repo=env.FORK_NAME,
         instance_type=instance_type,
         instance_id=env.INSTANCE_ID,
-        schema_version=SCHEMA_VERSION,
         # Host usage is a job-level metric; run_attempt is a column now.
         attributes=CIDB._host_usage_attributes(result.ext.get("metrics")),
     )
@@ -278,6 +276,7 @@ def build_workflow_usage_row(usage: dict) -> Optional[dict]:
         failure_fingerprint="",
         raw_text="",
         report_url=info.get_report_url(),
+        run_url=info.get_report_url(),
         change_url=info.change_url or info.commit_url,
         base_ref=info.base_branch,
         base_repo=info.repo_name,
@@ -287,7 +286,6 @@ def build_workflow_usage_row(usage: dict) -> Optional[dict]:
             filter(None, [info.instance_type, info.instance_lifecycle])
         ),
         instance_id=info.instance_id,
-        schema_version=SCHEMA_VERSION,
         attributes=attributes,
     )
     return dataclasses.asdict(record)

@@ -119,7 +119,12 @@ class CIDB:
         jn = (job_name or "").replace("'", "''") if job_name else None
         # Query the table this client writes to (e.g. the refined
         # `praktika_checks`), not the global CI_DB_TABLE_NAME (the legacy table).
+        # Qualify it with the effective database so the link works when the
+        # exporter targets a non-default DB (the Play reader's default may differ).
         table = self.table or Settings.CI_DB_TABLE_NAME or "checks"
+        database = self.database or Settings.CI_DB_DB_NAME
+        if database:
+            table = f"{database}.{table}"
         # Column names default to the refined schema; the legacy backend passes
         # its own map so the same query shape serves the old `checks` table.
         cols = columns or {}

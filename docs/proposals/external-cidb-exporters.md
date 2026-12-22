@@ -113,14 +113,13 @@ Fresh external table `<slug>_checks`, so we rename for praktika's own vocabulary
 | `check_start_time` | `started_at` | generic, unambiguous |
 | `error_fingerprint` (new) | `failure_fingerprint` | your call |
 | `test_context_raw` | `raw_text` | raw text / `info` of the result — not only failures |
-| `report_url` | `report_url` | keep |
+| `report_url` | `report_url` | keep (per-job/test report page) |
 | `pull_request_url` + `commit_url` | `change_url` | one URL for the tested change — PR URL if a PR, else the commit URL |
-| `task_url` | **(dropped)** | GHA job URL, meaningless for the native engine |
+| `task_url` | `run_url` | renamed — the top/run report URL (native-engine equivalent of the old GHA job URL) |
 | `base_ref` / `head_ref` | `base_ref` / `head_ref` | keep (head_ref = tested branch) |
 | `base_repo` / `head_repo` | `base_repo` / `head_repo` | keep |
 | `instance_type` / `instance_id` | `instance_type` / `instance_id` | keep |
 | `extensions` | `attributes` JSON | **fix the mismatch** — name it what the code emits |
-| — | `schema_version` UInt16 | **NEW (optional)** — lets the external schema evolve safely |
 
 Notes:
 - `attributes JSON` carries the exact same flat metrics map as today (`host_*` on job rows, `pipeline_*`/`storage_*`/`compute_*` on the usage row) — `run_attempt` is the only key lifted out to a real column.
@@ -147,6 +146,7 @@ CREATE TABLE IF NOT EXISTS <db>.<slug>_checks
     `failure_fingerprint`  String,                      -- NEW: hash of normalized failure
     `raw_text`             String,                      -- was test_context_raw (raw text / info)
     `report_url`           String,
+    `run_url`              String,                      -- top/run report URL (was task_url)
     `change_url`           String,                      -- PR url if a PR, else commit url
     `base_ref`             String,
     `base_repo`            String,
@@ -154,7 +154,6 @@ CREATE TABLE IF NOT EXISTS <db>.<slug>_checks
     `head_repo`            String,
     `instance_type`        LowCardinality(String),
     `instance_id`          String,
-    `schema_version`       UInt16,
     `attributes`           JSON                         -- was `extensions`; now matches code
 )
 ENGINE = ReplicatedMergeTree
@@ -173,5 +172,5 @@ The `external_cidb` row builder maps `Result` → these columns; per the "new fi
 ## Decisions (confirmed)
 
 - **Transport:** S3Proxy forward-route model (§1) is the default (passwordless). `external_cidb` also supports a **direct** mode where runners hold the external secret and skip the proxy (opt-in).
-- **Schema:** rename per §3 (job/stage/test vocabulary, `pr_*`, promoted `run_attempt`, `failure_fingerprint`, dropped `task_url`, `attributes` column fixed, native status strings).
+- **Schema:** rename per §3 (job/stage/test vocabulary, `pr_*`, promoted `run_attempt`, `failure_fingerprint`, `task_url`→`run_url`, `attributes` column fixed, native status strings).
 - **Custom schema per exporter:** the `ResultExporter` seam carries a per-exporter row builder + target table, so "db 2 with custom schema" needs no call-site changes.

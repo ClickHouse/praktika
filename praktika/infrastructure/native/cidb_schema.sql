@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS default.praktika_checks
     `failure_fingerprint` String,
     `raw_text` String,
     `report_url` String,
+    `run_url` String,
     `change_url` String,
     `base_ref` String,
     `base_repo` String,
@@ -73,7 +74,6 @@ CREATE TABLE IF NOT EXISTS default.praktika_checks
     `head_repo` String,
     `instance_type` LowCardinality(String),
     `instance_id` String,
-    `schema_version` UInt16,
     `attributes` JSON
 )
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
