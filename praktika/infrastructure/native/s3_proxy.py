@@ -36,7 +36,31 @@ def _bucket_read_arns(buckets: List[str]) -> List[str]:
 
 
 @dataclass
+class ProxiedCIDB:
+    """One ClickHouse DB to serve read-only over the tailnet via the S3 proxy.
+
+    Served at ``/{path}/`` (query endpoint) and ``/{path}/play`` (ClickHouse play
+    UI). The proxy reads ``secret`` (an SSM blob ``{"url","user","password"}``) at
+    boot to find the host, and injects a read user on every request:
+
+    - ``user`` set  -> inject that user with no password (e.g. the internal
+      ``reader``, which is passwordless by VPC position).
+    - ``user`` empty -> inject the blob's own ``user`` + ``password`` (for an
+      external DB whose read identity lives in the blob).
+
+    Keep the injected identity read-only — the proxy is a read-only surface.
+    """
+
+    path: str
+    secret: str
+    user: str = ""
+
+
+@dataclass
 class S3Proxy:
+    # Expose the endpoint config as Components.S3Proxy.CIDB(...) for projects.
+    CIDB = ProxiedCIDB
+
     """A self-healing Tailscale reverse proxy that serves the project's PRIVATE
     S3 report buckets to tailnet users, read-only.
 
@@ -102,11 +126,10 @@ class S3Proxy:
     # will serve at once, across all runners/users. The N+1th browser connection
     # is refused. 0 == unlimited.
     max_debug_sessions: int = 5
-    # SSM param name of the CIDB connection blob ({"url":"http://<ip>:8123",...}).
-    # When set, the proxy adds a Caddy /cidb/* route that reverse-proxies to that
-    # ClickHouse as the read-only `reader` user — so tailnet users get SELECT /
-    # the /play UI with no AWS or ClickHouse credentials. Empty => no CIDB route.
-    cidb_connection_secret: str = ""
+    # ClickHouse DBs to serve read-only over the tailnet (see ProxiedCIDB). Each
+    # becomes a /{path}/ query endpoint + /{path}/play UI, no AWS/ClickHouse login
+    # for the tailnet user. Empty => no CIDB routes.
+    proxied_cidbs: List[ProxiedCIDB] = field(default_factory=list)
     # What the node pip-installs at boot so the signer and the live-debug wrapper
     # can run as modules (no inlining). Passed verbatim to `pip install`, so it
     # accepts any install spec:
@@ -220,16 +243,19 @@ class S3Proxy:
                 ],
             }
         ]
-        if self.cidb_connection_secret:
-            # Read the CIDB connection blob at boot to resolve the /cidb route's
-            # upstream ClickHouse host (the proxy injects the read-only `reader`
-            # user; it never needs a ClickHouse password).
+        cidb_secret_arns = [
+            _ssm_parameter_arn(c.secret) for c in self.proxied_cidbs if c.secret
+        ]
+        if cidb_secret_arns:
+            # Read each proxied CIDB's connection blob at boot to resolve the
+            # /{path} route's upstream host (and, for external DBs, the read
+            # identity to inject).
             statements.append(
                 {
-                    "Sid": "ReadCIDBConnection",
+                    "Sid": "ReadCIDBConnections",
                     "Effect": "Allow",
                     "Action": ["ssm:GetParameter"],
-                    "Resource": [_ssm_parameter_arn(self.cidb_connection_secret)],
+                    "Resource": cidb_secret_arns,
                 }
             )
         bucket_arns = _bucket_read_arns(self.proxied_buckets)
@@ -304,7 +330,9 @@ class S3Proxy:
             log_export_block=log_export_block,
             list_prefixes=self.list_prefixes,
             max_debug_sessions=self.max_debug_sessions,
-            cidb_connection_secret=self.cidb_connection_secret,
+            proxied_cidbs=[
+                (c.path, c.secret, c.user) for c in self.proxied_cidbs
+            ],
         )
 
     def _build_log_export(self) -> LogExport:

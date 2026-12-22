@@ -157,21 +157,31 @@ install -d /etc/caddy
 # does not create the home, and Caddy writes state (e.g. its local CA) there.
 install -d -o caddy -g caddy /var/lib/caddy /var/log/caddy
 
-# --- CIDB read route upstream: resolve the ClickHouse host:port from the
-#     connection blob in SSM so Caddy can reverse-proxy /cidb/* -> ClickHouse
-#     :8123 (as the read-only `reader` user). Fail-safe: on any failure fall
-#     back to a dead port, so a missing/unreachable CIDB degrades only /cidb and
-#     never Caddy startup or the S3 report serving.
-CIDB_SECRET="__CIDB_SECRET__"
-CIDB_UPSTREAM=""
-if [ -n "$CIDB_SECRET" ]; then
-  CIDB_BLOB=$(aws ssm get-parameter --with-decryption --name "$CIDB_SECRET" \
-    --query Parameter.Value --output text 2>/dev/null || true)
-  CIDB_UPSTREAM=$(printf '%s' "$CIDB_BLOB" \
-    | sed -nE 's#.*"url"[[:space:]]*:[[:space:]]*"https?://([^"/]+).*#\1#p')
-fi
-: "${CIDB_UPSTREAM:=127.0.0.1:9}"
-echo "CIDB_UPSTREAM=$CIDB_UPSTREAM" > /etc/caddy/cidb.env
+# --- Proxied CIDBs: resolve each read endpoint (scheme://host:port, Host, and
+#     the injected ClickHouse user/key) from its SSM blob into /etc/caddy/cidb.env.
+#     Fail-safe: a fetch failure yields a dead-port upstream, so a missing or
+#     unreachable CIDB degrades only its /{path} route, never Caddy startup or
+#     the S3 report serving.
+install -d /etc/caddy
+: > /etc/caddy/cidb.env
+__cidb_resolve() {
+  local secret="$1" pk="$2" ovr="$3" blob scheme auth host user pass
+  blob=$(aws ssm get-parameter --with-decryption --name "$secret" --query Parameter.Value --output text 2>/dev/null || true)
+  scheme=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"(https?)://.*#\1#p'); : "${scheme:=http}"
+  auth=$(printf '%s' "$blob" | sed -nE 's#.*"url"[^"]*"https?://([^"/]+).*#\1#p')
+  [ -n "$auth" ] || auth=127.0.0.1:9
+  case "$auth" in *:*) : ;; *) if [ "$scheme" = https ]; then auth="$auth:443"; else auth="$auth:8123"; fi ;; esac
+  host="${auth%%:*}"
+  if [ -n "$ovr" ]; then user="$ovr"; pass=""; else
+    user=$(printf '%s' "$blob" | sed -nE 's#.*"user"[[:space:]]*:[[:space:]]*"([^"]*)".*#\1#p')
+    pass=$(printf '%s' "$blob" | sed -nE 's#.*"password"[[:space:]]*:[[:space:]]*"([^"]*)".*#\1#p')
+  fi
+  { echo "CIDB_${pk}_DIAL=${scheme}://${auth}"
+    echo "CIDB_${pk}_HOST=${host}"
+    echo "CIDB_${pk}_USER=${user}"
+    echo "CIDB_${pk}_KEY=${pass}"; } >> /etc/caddy/cidb.env
+}
+__CIDB_RESOLVE_CALLS__
 
 cat > /etc/caddy/Caddyfile <<'CADDY'
 {
@@ -200,35 +210,13 @@ cat > /etc/caddy/Caddyfile <<'CADDY'
 	handle /term* {
 		reverse_proxy 127.0.0.1:7681
 	}
-	# ClickHouse /play UI over the tailnet. Play defaults its server URL to the
-	# bare origin (which is S3 here), so a plain /cidb/play (no ?url=) would post
-	# queries to the wrong place. Redirect it to pin the URL to the /cidb/ query
-	# endpoint; once ?url= is present, serve the Play HTML from ClickHouse (/play).
-	handle /cidb/play {
-		@has_url query url=*
-		handle @has_url {
-			rewrite * /play
-			reverse_proxy {$CIDB_UPSTREAM} {
-				header_up X-ClickHouse-User reader
-				header_up -X-ClickHouse-Key
-			}
-		}
-		handle {
-			redir * https://{host}/cidb/play?url=https://{host}/cidb/ 302
-		}
-	}
-	# Read-only ClickHouse over the tailnet: /cidb/* -> the CIDB :8123 as the
-	# `reader` user (readonly=2, no writes). Path-specific so it wins over the
-	# GET/HEAD->signer rule below (like /term*). handle_path strips /cidb, so
-	# /cidb/?query=... -> /?query=... Any client-sent ClickHouse auth is overridden
-	# with the injected reader user. Upstream is resolved at boot into
-	# /etc/caddy/cidb.env (dead-port fallback if unset).
-	handle_path /cidb/* {
-		reverse_proxy {$CIDB_UPSTREAM} {
-			header_up X-ClickHouse-User reader
-			header_up -X-ClickHouse-Key
-		}
-	}
+	# Read-only ClickHouse routes over the tailnet, one per proxied CIDB (rendered
+	# from proxied_cidbs). Each /{path}/* -> that ClickHouse as an injected read
+	# user; /{path}/play redirects to pin Play's server URL to /{path}/ (it
+	# otherwise defaults to the bare origin, which is S3). Path-specific so they
+	# win over the GET/HEAD->signer rule below (like /term*). Upstreams resolve at
+	# boot into /etc/caddy/cidb.env (dead-port fallback if unreachable).
+__CIDB_ROUTE_BLOCK__
 	@get_head method GET HEAD
 	handle @get_head {
 		reverse_proxy 127.0.0.1:8081
