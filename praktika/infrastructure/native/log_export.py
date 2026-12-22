@@ -83,9 +83,6 @@ def normalize_destinations(value) -> List[str]:
     items = value if isinstance(value, (list, tuple)) else [value]
     return [S3_PARQUET if i is True else str(i) for i in items if i]
 
-_CLOUDWATCH_AGENT_POLICY = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
-
-
 def _sh_single_quote(value: str) -> str:
     """Single-quote a value for safe interpolation into the bash we emit."""
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
@@ -137,8 +134,8 @@ class LogExport:
     deploy_mode: str = "boot_install"
 
     # --- cloudwatch destination ---
-    # Log group the files ship to. The role's CloudWatchAgentServerPolicy creates
-    # the group/stream on first write.
+    # Log group the files ship to. The role's scoped inline logs policy (see
+    # iam_statements) creates the group/stream on first write.
     cloudwatch_log_group: str = ""
     retention_in_days: int = 90
 
@@ -197,11 +194,42 @@ class LogExport:
     # --- what the component asks for ---------------------------------------
 
     def managed_policy_arns(self) -> List[str]:
-        if self.destination == CLOUDWATCH:
-            return [_CLOUDWATCH_AGENT_POLICY]
+        # No managed CloudWatchAgentServerPolicy: it grants logs:* on Resource
+        # "*", letting this role write (or shorten the retention of) any log
+        # group in the account. The cloudwatch destination instead carries a
+        # scoped inline logs policy (see iam_statements) limited to its own
+        # group, so a component's audit trail stays write-isolated.
         return []
 
+    def _cloudwatch_log_group_arns(self) -> List[str]:
+        # Use the configured name verbatim — it is interpolated as-is into the
+        # agent's log_group_name (see _cloudwatch_block), so the policy ARN must
+        # match it exactly. Stripping a trailing "/" (valid in a group name)
+        # would deny writes to an otherwise-working group.
+        group = self.cloudwatch_log_group or ""
+        if not group.strip():
+            return []
+        base = f"arn:aws:logs:*:*:log-group:{group}"
+        return [base, f"{base}:*"]
+
     def iam_statements(self) -> List[dict]:
+        if self.destination == CLOUDWATCH:
+            arns = self._cloudwatch_log_group_arns()
+            if arns:
+                return [
+                    {
+                        "Sid": "ExportComponentLogsCloudWatch",
+                        "Effect": "Allow",
+                        "Action": [
+                            "logs:CreateLogGroup",
+                            "logs:CreateLogStream",
+                            "logs:PutLogEvents",
+                            "logs:PutRetentionPolicy",
+                            "logs:DescribeLogStreams",
+                        ],
+                        "Resource": arns,
+                    }
+                ]
         if self.destination == S3_PARQUET:
             arns = _datalake_write_arns(
                 self.s3_bucket, self.s3_prefix, self.component
@@ -259,7 +287,7 @@ class LogExport:
         )
         return (
             "# --- Ship logs to CloudWatch via the instance role "
-            "(CloudWatchAgentServerPolicy) ---\n"
+            "(scoped inline logs policy; see LogExport.iam_statements) ---\n"
             "dnf install -y amazon-cloudwatch-agent\n"
             "cat > /etc/praktika-cw-agent.json <<CWCFG\n"
             "{\n"

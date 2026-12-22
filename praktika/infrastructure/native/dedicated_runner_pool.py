@@ -269,12 +269,16 @@ class DedicatedRunnerPool:
             )
         # Caller-supplied extra statements (e.g. ec2:DescribeInstances).
         runner_statements.extend(self.iam_statements)
+        # CloudWatch agent: scoped inline logs policy instead of the managed
+        # CloudWatchAgentServerPolicy (logs:* on Resource "*"). A PR runner runs
+        # untrusted code, so it must not be able to forge or truncate another
+        # component's log group (e.g. the S3 proxy's /term audit trail). Scoped
+        # to this instance's own groups, which excludes the proxy's group.
+        runner_statements.extend(iam_scope.cloudwatch_agent_statements())
         self.ec2_role = IAMRole.Config(
             name=f"{self.name}-role",
             trust_service="ec2.amazonaws.com",
-            policy_arns=[
-                "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
-            ],
+            policy_arns=[],
             inline_policies={
                 "RunnerAccess": {
                     "Version": "2012-10-17",
