@@ -316,7 +316,6 @@ class OrchestratorPool:
             trust_service="ec2.amazonaws.com",
             policy_arns=[
                 "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-                "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
             ],
             inline_policies={
                 "WorkflowOrchestratorAccess": {
@@ -385,16 +384,11 @@ class OrchestratorPool:
                                 f"arn:aws:s3:::{ami_target_bucket}/ami-targets/*"
                             ),
                         },
-                        {
-                            "Sid": "CloudWatchLogs",
-                            "Effect": "Allow",
-                            "Action": [
-                                "logs:CreateLogGroup",
-                                "logs:CreateLogStream",
-                                "logs:PutLogEvents",
-                            ],
-                            "Resource": iam_scope.cloudwatch_log_group_arns(),
-                        },
+                        # CloudWatch agent: scoped inline logs policy in place of
+                        # the managed CloudWatchAgentServerPolicy (logs:* on "*"),
+                        # so this role can only write its own instance groups — not,
+                        # e.g., the S3 proxy's /term audit trail.
+                        *iam_scope.cloudwatch_agent_statements(),
                         {
                             # Read the project's CI config parameter
                             # ({slug}-ci-config) — out-of-repo, live-editable knobs
