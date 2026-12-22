@@ -450,9 +450,11 @@ PRAKTIKA_LOG_EXPORT_CIDB_SECRET=$SECRET
 PRAKTIKA_LOG_EXPORT_COMPONENT=${PRAKTIKA_POOL:-runner}
 ENVEOF
   systemctl enable --now praktika-log-exporter.timer || true
+  systemctl enable --now praktika-log-exporter-shutdown.service || true
 else
   [ -n "$PRAKTIKA_LOG_EXPORT" ] && [ "$PRAKTIKA_LOG_EXPORT" != none ] && echo "praktika_log_export=$PRAKTIKA_LOG_EXPORT set but exporter venv missing; exporter not started" >&2
   systemctl disable --now praktika-log-exporter.timer || true
+  systemctl disable --now praktika-log-exporter-shutdown.service || true
 fi
 """
     )
@@ -630,10 +632,39 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 """
-    # No shutdown-flush unit: a reliable final flush before network teardown on a
-    # self-terminating runner is more moving parts than it is worth, so the last
-    # (<= flush interval) window may be lost on termination — a documented
-    # best-effort limitation (see log_exporter.py), not worked around here.
+    # Shutdown-flush backstop: the timer leaves a gap — a box that self-terminates
+    # between ticks loses its last (<= flush interval) window, which for a short run
+    # is the whole run plus any closing traceback. praktika-controller flushes
+    # synchronously on its own teardown path (the normal run -> self-terminate
+    # case, see common.flush_component_logs); this unit covers a box that goes down
+    # WITHOUT that path (crash-exit, external scale-in, a spot interruption that
+    # still runs an OS shutdown). It stays "active" after boot (RemainAfterExit) and
+    # ships one more window on its ExecStop during shutdown, ordered before the
+    # network is torn down. A hard kill with no OS shutdown still loses the window —
+    # CloudWatch / console output remain the break-glass there.
+    shutdown_service_unit = (
+        "[Unit]\n"
+        "Description=Praktika component log exporter (final flush at shutdown)\n"
+        "DefaultDependencies=no\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n"
+        "Before=shutdown.target\n"
+        "Conflicts=shutdown.target\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        "EnvironmentFile=/etc/praktika/log-exporter.env\n"
+        "ExecStart=/bin/true\n"
+        f"ExecStop={exec_start}\n"
+        "TimeoutStopSec=25s\n"
+        # Required so `systemctl enable` can create a persistent symlink: without
+        # [Install] enable fails outright (no backstop), and the unit would not
+        # re-activate after a reboot (user_data runs only on first boot), leaving a
+        # rebooted box with an enabled timer but no shutdown ExecStop. WantedBy
+        # keeps it enabled/disabled in lockstep with the timer across reboots.
+        "\n[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
     return {
         "name": name,
         "platform": "Linux",
@@ -649,6 +680,10 @@ WantedBy=timers.target
             ),
             _write_file_from_base64(
                 "/etc/systemd/system/praktika-log-exporter.timer", timer_unit
+            ),
+            _write_file_from_base64(
+                "/etc/systemd/system/praktika-log-exporter-shutdown.service",
+                shutdown_service_unit,
             ),
             "systemctl daemon-reload || true",
         ],

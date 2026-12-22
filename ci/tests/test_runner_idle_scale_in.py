@@ -70,7 +70,8 @@ def test_try_scale_in_if_idle_decrements_and_terminates(monkeypatch):
             {
                 "Popen": lambda *args, **kwargs: calls.__setitem__(
                     "shutdown", calls["shutdown"] + 1
-                )
+                ),
+                "run": lambda *args, **kwargs: None,
             },
         ),
     )
