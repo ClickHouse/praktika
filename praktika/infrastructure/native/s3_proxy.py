@@ -10,6 +10,12 @@ from .configs import S3_PROXY_INSTANCE_PROFILE_NAME, S3_PROXY_ROLE_NAME
 from .log_export import CLOUDWATCH, LogExport
 from .user_data import s3_proxy_user_data
 
+# Break-glass: Session Manager must reach the box even when the tailnet-facing
+# cert/hostname — the proxy's only other ingress — is the thing that's broken.
+# Every other praktika EC2 role (orchestrator, runner, cidb) carries this; the
+# proxy was the outlier and had it hand-attached during an incident. Codify it.
+_SSM_CORE_POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+
 
 def _ssm_parameter_arn(name: str) -> str:
     value = name.strip()
@@ -147,9 +153,10 @@ class S3Proxy:
         ):
             self.security_group_names = [f"{self.vpc_name}-sg"]
 
-        # Managed-policy ARNs are derived from the log sink in _refresh()
-        # (e.g. CloudWatchAgentServerPolicy only when the cloudwatch destination is
-        # in use); the datalake destination needs no managed policy, just the inline
+        # Managed-policy ARNs are set in _refresh(): AmazonSSMManagedInstanceCore
+        # (break-glass, always) plus whatever the log sink needs (e.g.
+        # CloudWatchAgentServerPolicy only when the cloudwatch destination is in
+        # use); the datalake destination needs no managed policy, just the inline
         # s3:PutObject statement _refresh() adds.
         self.ec2_role = IAMRole.Config(
             name=S3_PROXY_ROLE_NAME,
@@ -248,7 +255,14 @@ class S3Proxy:
         # the boot block that installs + starts the shipper.
         self.log_export = self._build_log_export()
         statements.extend(self.log_export.iam_statements())
-        self.ec2_role.policy_arns = self.log_export.managed_policy_arns()
+        # SSM break-glass is always attached; the log sink's managed policies
+        # (e.g. CloudWatchAgentServerPolicy for the cloudwatch destination) are
+        # added on top, de-duplicated so the cloudwatch path doesn't double it.
+        self.ec2_role.policy_arns = [_SSM_CORE_POLICY] + [
+            arn
+            for arn in self.log_export.managed_policy_arns()
+            if arn != _SSM_CORE_POLICY
+        ]
         self.ec2_role.inline_policies = {
             "S3ProxyAccess": {
                 "Version": "2012-10-17",
