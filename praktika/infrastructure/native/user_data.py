@@ -10,6 +10,11 @@ def _caddy_cidb_route(path, pk, play_scheme):
     user) and /{path}/play -> pin Play's server URL. ``play_scheme`` is the URL
     scheme Play should target (https on the tailnet site, http on the internal
     VPC site). Tabs match a site block (one tab for a handle, nested deeper)."""
+    # Header values use RUNTIME {env.X} placeholders (resolved per-request as a
+    # single value), not parse-time {$X}: a credential with spaces/special chars
+    # spliced at parse time would break header_up tokenization and crash Caddy
+    # (taking down reports too). The upstream dial ({$..._DIAL}) stays parse-time
+    # — it is a controlled scheme://host:port with no secrets.
     return "\n".join(
         [
             f"\thandle /{path}/play {{",
@@ -17,9 +22,9 @@ def _caddy_cidb_route(path, pk, play_scheme):
             "\t\thandle @has_url {",
             "\t\t\trewrite * /play",
             f"\t\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
-            f"\t\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
-            f"\t\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
-            f"\t\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
+            f"\t\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
+            f"\t\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
+            f"\t\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
             "\t\t\t}",
             "\t\t}",
             "\t\thandle {",
@@ -28,9 +33,9 @@ def _caddy_cidb_route(path, pk, play_scheme):
             "\t}",
             f"\thandle_path /{path}/* {{",
             f"\t\treverse_proxy {{$CIDB_{pk}_DIAL}} {{",
-            f"\t\t\theader_up Host {{$CIDB_{pk}_HOST}}",
-            f"\t\t\theader_up X-ClickHouse-User {{$CIDB_{pk}_USER}}",
-            f"\t\t\theader_up X-ClickHouse-Key {{$CIDB_{pk}_KEY}}",
+            f"\t\t\theader_up Host {{env.CIDB_{pk}_HOST}}",
+            f"\t\t\theader_up X-ClickHouse-User {{env.CIDB_{pk}_USER}}",
+            f"\t\t\theader_up X-ClickHouse-Key {{env.CIDB_{pk}_KEY}}",
             "\t\t}",
             "\t}",
         ]
@@ -58,12 +63,15 @@ def _render_proxied_cidbs(proxied_cidbs, internal_port):
             tailnet.append(_caddy_cidb_route(path, pk, "https"))
     internal_site = ""
     if internal:
-        # http:// scheme forces plain HTTP (an internal VPC listener needs no
-        # TLS) and binds to the private IP; without it Caddy defaults a host:port
-        # site to HTTPS even with auto_https off.
+        # http:// forces plain HTTP (an internal VPC listener needs no TLS). The
+        # IP in the address is only a Host matcher, NOT an interface restriction,
+        # so `bind` is required to actually listen on the private IP only — else
+        # the port is open on all interfaces incl. tailscale, letting a tailnet
+        # client reach the writer route with a spoofed Host. bind => VPC-only.
         internal_site = "\n".join(
             [
                 f"http://{{$PROXY_PRIVATE_IP}}:{int(internal_port)} {{",
+                "\tbind {$PROXY_PRIVATE_IP}",
                 "\n".join(internal),
                 "}",
             ]
