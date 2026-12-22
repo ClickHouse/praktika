@@ -136,6 +136,23 @@ class EC2:
             log(f" {path} = {res}")
         return res
 
+    @staticmethod
+    def instance_tags_from_imds():
+        """All instance tags from IMDS, or None if the tags endpoint is not
+        exposed (InstanceMetadataTags disabled). Lets the runner read its own
+        tags without an ec2:DescribeInstances call where the pool enables IMDS
+        instance tags (DedicatedRunnerPool does)."""
+        try:
+            listing = EC2.get_instance_metadata("tags/instance")
+        except Exception:
+            return None
+        tags = {}
+        for key in listing.splitlines():
+            key = key.strip()
+            if key:
+                tags[key] = EC2.get_instance_metadata(f"tags/instance/{key}")
+        return tags
+
     def get_instance(self) -> boto3.resources.factory.ec2.Instance:
         return self._resource.Instance(self._instance_id)
 
@@ -206,16 +223,20 @@ class Runner:
         self.runner_type = None
         self.asg_name = None
 
-        instance = ec2.get_instance()
-        for p in instance.tags:
-            name = p.get("Key")
-            value = p.get("Value")
-            if name == "aws:autoscaling:groupName":
-                self.asg_name = value
-                log(f"aws:autoscaling:groupName: {self.asg_name}")
-            elif name == "github:runner-type":
-                self.runner_type = value
-                log(f"github:runner-type: {self.runner_type}")
+        # Prefer IMDS instance tags (DedicatedRunnerPool enables
+        # InstanceMetadataTags) so reading our own tags needs no
+        # ec2:DescribeInstances call; fall back to the EC2 API where the IMDS
+        # tags endpoint is not exposed.
+        tags = EC2.instance_tags_from_imds()
+        if tags is None:
+            tags = {p.get("Key"): p.get("Value") for p in ec2.get_instance().tags}
+
+        self.asg_name = tags.get("aws:autoscaling:groupName")
+        if self.asg_name:
+            log(f"aws:autoscaling:groupName: {self.asg_name}")
+        self.runner_type = tags.get("github:runner-type")
+        if self.runner_type:
+            log(f"github:runner-type: {self.runner_type}")
 
         if self.runner_type is None:
             raise RuntimeError("github:runner-type tag is not set for the instance")
