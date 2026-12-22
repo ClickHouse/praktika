@@ -360,12 +360,20 @@ def flush_component_logs(log) -> None:
     but not the datalake). Trigger one synchronous flush here, while the network
     is still up, right before termination.
 
+    ``restart`` (not ``start``): the exporter is a oneshot that reads each source
+    once up front, so ``start --wait`` would merely join an already-running timer
+    invocation whose read happened *before* the closing traceback was written, and
+    return without shipping it. ``restart`` drains any in-flight run and guarantees
+    a fresh collection that re-reads to EOF. The exporter persists byte offsets
+    atomically and only after a successful upload, so interrupting an in-flight run
+    at worst re-ships a window (a tolerated duplicate), never corrupts state.
+
     Best-effort and bounded: a missing unit (the ``cloudwatch`` destination, or
     log export disabled) or a slow flush must never block or crash teardown.
     """
     try:
         subprocess.run(
-            ["systemctl", "start", "--wait", "praktika-log-exporter.service"],
+            ["systemctl", "restart", "--wait", "praktika-log-exporter.service"],
             timeout=25,
             check=False,
             capture_output=True,

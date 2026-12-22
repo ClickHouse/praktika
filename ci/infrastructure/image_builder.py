@@ -657,6 +657,13 @@ WantedBy=timers.target
         "ExecStart=/bin/true\n"
         f"ExecStop={exec_start}\n"
         "TimeoutStopSec=25s\n"
+        # Required so `systemctl enable` can create a persistent symlink: without
+        # [Install] enable fails outright (no backstop), and the unit would not
+        # re-activate after a reboot (user_data runs only on first boot), leaving a
+        # rebooted box with an enabled timer but no shutdown ExecStop. WantedBy
+        # keeps it enabled/disabled in lockstep with the timer across reboots.
+        "\n[Install]\n"
+        "WantedBy=multi-user.target\n"
     )
     return {
         "name": name,
