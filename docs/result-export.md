@@ -108,6 +108,19 @@ via the normal SSM path. The runner role must be granted the secret
 (`_RUNNER_ALLOWED_SSM_PARAMETERS`) and S3 write on the `ci-results/` prefix for
 `s3_parquet`.
 
+Smoke-test a configured `external_cidb` destination before (or after) a deploy:
+
+```bash
+praktika infra --verify --only external-cidb
+```
+
+This reads the destination's SSM blob, connects to the external ClickHouse, runs
+`SELECT 1` (connectivity + auth), and `SHOW GRANTS` (confirms the writer is scoped
+to `INSERT` into the target table) — read-only, no table reads or writes. It
+catches a missing/rotated password, a wrong URL, an IP the service's access list
+rejects, or a missing `INSERT` grant, any of which would otherwise be a silent
+best-effort skip at CI time.
+
 ## Querying the CIDB read-only via the S3 proxy
 
 The S3Proxy ([[live-job-debug-shell]] jump host) serves ClickHouse **read-only**

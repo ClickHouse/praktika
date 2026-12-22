@@ -85,6 +85,17 @@ def verify_infrastructure(config, only: Optional[List[str]] = None) -> bool:
             print(f"Checking {name} ...")
             results.extend(_verify_docker_proxy(name, config.docker_proxy, region))
 
+    if _wants(
+        "ExternalCIDB",
+        "external-cidb",
+        "externalcidb",
+        "cidb-ext",
+        "cidb",
+        "result-export",
+    ):
+        print("Checking external result-export CIDB(s) ...")
+        results.extend(_verify_external_cidb(config, region))
+
     return _report(results)
 
 
@@ -781,6 +792,165 @@ def _verify_docker_proxy(name: str, proxy, region: str) -> List[CheckResult]:
                 CheckResult(f"{name} dns", False, f"cannot check DNS record: {e}")
             )
 
+    return results
+
+
+def _verify_external_cidb(config, region: str) -> List[CheckResult]:
+    """Smoke-test every `external_cidb` result-export destination end to end:
+    resolve its SSM connection blob, connect to the external ClickHouse over HTTP,
+    confirm the credentials authenticate (`SELECT 1`), and confirm the writer is
+    actually scoped to INSERT into the target table (`SHOW GRANTS`).
+
+    Read-only — it reads no table and writes nothing (the writer secret is
+    INSERT-only, so a real insert would both change state and, for a dashboards
+    reader, not be possible). Because it reads the *deployed* secret and probes
+    the live endpoint, it catches a missing/rotated password, a wrong URL, an IP
+    the external service's access list rejects, or a writer missing the INSERT
+    grant — before any CI run quietly best-effort-skips the external write.
+
+    Destinations are read from `Settings.RESULT_EXPORT` (plain dicts or
+    `ResultExport` objects); each `external_cidb` entry names its own `secret`
+    (SSM blob `{"url","user","password"}`), `database`, and `table`.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    from ._utils import aws_client
+
+    settings = getattr(config, "_settings", None)
+    raw = list(getattr(settings, "RESULT_EXPORT", None) or []) if settings else []
+    externals = []
+    for entry in raw:
+        get = entry.get if isinstance(entry, dict) else (lambda k, _e=entry: getattr(_e, k, None))
+        if get("destination") == "external_cidb":
+            externals.append((get("secret"), get("database"), get("table")))
+
+    if not externals:
+        return [
+            CheckResult(
+                "ExternalCIDB",
+                True,
+                "no external_cidb result-export destination configured in Settings.RESULT_EXPORT",
+            )
+        ]
+    if not region:
+        return [
+            CheckResult(
+                "ExternalCIDB", False, "no region configured (set Settings.AWS_REGION)"
+            )
+        ]
+
+    def _ch(url, user, passwd, sql, database=None):
+        """POST a read-only query to ClickHouse over HTTP; return (status, text).
+        A connection/DNS failure is status 0 (never raises — verify must not abort)."""
+        base = (url.rstrip("/") + "/") if url else url
+        full = base + (
+            "?" + urllib.parse.urlencode({"database": database}) if database else ""
+        )
+        headers = {}
+        if user:
+            headers["X-ClickHouse-User"] = user
+        if passwd:
+            headers["X-ClickHouse-Key"] = passwd
+        request = urllib.request.Request(
+            full, data=sql.encode(), headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return response.status, response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace") if hasattr(e, "read") else ""
+            return e.code, body
+        except Exception as e:  # noqa: BLE001 - DNS/connection failure => unreachable
+            return 0, f"{type(e).__name__}: {e}"
+
+    ssm = aws_client("ssm", region, context="external-cidb-verify")
+    results: List[CheckResult] = []
+    for secret, database, table in externals:
+        label = f"ExternalCIDB[{secret or '?'}]"
+        if not secret:
+            results.append(
+                CheckResult(
+                    label, False, "destination has no `secret` (SSM connection blob name)"
+                )
+            )
+            continue
+
+        # 1) resolve the connection blob from SSM.
+        try:
+            blob = ssm.get_parameter(Name=secret, WithDecryption=True)["Parameter"]["Value"]
+        except Exception as e:  # noqa: BLE001 - a missing/unreadable secret is a FAIL
+            if "ParameterNotFound" in type(e).__name__:
+                results.append(CheckResult(label, False, f"SSM secret [{secret}] NOT FOUND"))
+            else:
+                results.append(CheckResult(label, False, f"cannot read SSM secret [{secret}]: {e}"))
+            continue
+        try:
+            data = _json.loads(blob)
+            url = data["url"]
+        except Exception as e:  # noqa: BLE001
+            results.append(
+                CheckResult(label, False, f"invalid blob in [{secret}] (need JSON with 'url'): {e}")
+            )
+            continue
+        user = data.get("user")
+        passwd = data.get("password")
+        db = database or data.get("database") or "default"
+        tbl = table or data.get("table")
+        target = f"{db}.{tbl}" if tbl else db
+
+        # 2) connectivity + auth.
+        status, text = _ch(url, user, passwd, "SELECT 1", database=db)
+        if status != 200 or text.strip() != "1":
+            results.append(
+                CheckResult(
+                    label,
+                    False,
+                    f"connect/auth failed at {url} (HTTP {status}): {text.strip()[:200]}",
+                )
+            )
+            continue
+
+        # 3) confirm the writer is scoped to INSERT into the target table.
+        if not tbl:
+            results.append(
+                CheckResult(
+                    label,
+                    True,
+                    f"reachable + authenticated at {url} (no table configured to check INSERT grant)",
+                )
+            )
+            continue
+        gstatus, grants = _ch(url, user, passwd, "SHOW GRANTS")
+        if gstatus != 200:
+            results.append(
+                CheckResult(
+                    label,
+                    True,
+                    f"reachable + authenticated at {url} (could not read SHOW GRANTS: HTTP {gstatus})",
+                )
+            )
+            continue
+        grants_up = grants.upper()
+        # INSERT on the exact table, on the whole DB (db.*), or globally (*.*).
+        covers = [f"{db}.{tbl}".upper(), f"{db}.*".upper(), "*.*"]
+        if "INSERT" in grants_up and any(form in grants_up for form in covers):
+            results.append(
+                CheckResult(
+                    label, True, f"reachable, authenticated, writer can INSERT into {target}"
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    label,
+                    False,
+                    f"connected to {url} but SHOW GRANTS shows no INSERT on {target}: "
+                    f"{grants.strip()[:200]}",
+                )
+            )
     return results
 
 
