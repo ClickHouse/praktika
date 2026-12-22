@@ -29,9 +29,14 @@ Backends:
 
 Known limitations (documented rather than coded around):
   * The datalake shipper is best-effort (per-source byte offset): a retry re-ships
-    a window (duplicates), and the offset can drop a little around log rotation or
-    a terminating instance's last (<= flush) window. Fine for logs — dedupe/accept
-    gaps at query time; closing these would need inode + shutdown-flush machinery.
+    a window (duplicates), and the offset can drop a little around log rotation.
+    Fine for logs — dedupe/accept gaps at query time. The terminating-instance
+    window (a short-lived box's last run never ships because it self-terminates
+    between timer ticks) is closed from two sides: praktika-controller runs a
+    synchronous flush on its teardown path (``common.flush_component_logs``), and a
+    baked shutdown-ordered unit (below / in the image recipe) ships one more window
+    on OS shutdown. A hard kill with no OS shutdown can still lose that window —
+    CloudWatch / console output remain the break-glass there.
   * One Parquet object per source per flush => small-file growth. Fine for glob
     reads for months; raise ``flush_interval_sec`` or add a compaction timer
     later if the object count becomes a problem.
@@ -276,6 +281,47 @@ class LogExport:
             parts.append(f"--unit {_sh_single_quote(unit)}")
         return " ".join(parts)
 
+    def _shutdown_flush_unit(self, exec_start: str, region_var: str) -> str:
+        """Render a systemd unit that ships one final log window at shutdown.
+
+        The timer-driven oneshot leaves a gap: a box that terminates between
+        ticks loses its last (<= ``flush_interval_sec``) window, which for a short
+        run is the whole run plus any closing traceback. The praktika-controller's
+        own teardown flushes synchronously for the normal run -> self-terminate
+        path; this unit is the backstop for a box that goes down WITHOUT running
+        that path (crash-exit, external scale-in, a spot interruption that still
+        runs an OS shutdown). It stays "active" after boot (``RemainAfterExit``)
+        and runs the shipper on its ``ExecStop`` during the shutdown transition,
+        ordered before the network is torn down. Best-effort: a hard kill with no
+        OS shutdown still loses the window -- CloudWatch / console output remain
+        the break-glass there.
+
+        ``exec_start`` is the shipper command the timer service already runs; the
+        shutdown unit reuses it verbatim (same ``--state-dir`` byte offsets, so it
+        ships only the bytes the last tick missed).
+        """
+        return (
+            "cat > /etc/systemd/system/praktika-log-exporter-shutdown.service "
+            "<<UNIT\n"
+            "[Unit]\n"
+            "Description=praktika component log shipper (final flush at shutdown)\n"
+            "DefaultDependencies=no\n"
+            "After=network-online.target\n"
+            "Wants=network-online.target\n"
+            "Before=shutdown.target\n"
+            "Conflicts=shutdown.target\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            "RemainAfterExit=yes\n"
+            f"Environment=AWS_DEFAULT_REGION={region_var}\n"
+            "ExecStart=/bin/true\n"
+            f"ExecStop={exec_start}\n"
+            "TimeoutStopSec=25s\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n"
+            "UNIT\n"
+        )
+
     def _chdb_block(self, python_bin: str, region_var: str) -> str:
         region_arg = (
             f"--region {_sh_single_quote(self.s3_region)} "
@@ -322,8 +368,10 @@ class LogExport:
             "[Install]\n"
             "WantedBy=timers.target\n"
             "UNIT\n"
-            "systemctl daemon-reload\n"
+            + self._shutdown_flush_unit(exec_start, region_var)
+            + "systemctl daemon-reload\n"
             "systemctl enable --now praktika-log-exporter.timer\n"
+            "systemctl enable --now praktika-log-exporter-shutdown.service\n"
         )
 
     def _cidb_block(self, python_bin: str, region_var: str) -> str:
@@ -367,6 +415,8 @@ class LogExport:
             "[Install]\n"
             "WantedBy=timers.target\n"
             "UNIT\n"
-            "systemctl daemon-reload\n"
+            + self._shutdown_flush_unit(exec_start, region_var)
+            + "systemctl daemon-reload\n"
             "systemctl enable --now praktika-log-exporter.timer\n"
+            "systemctl enable --now praktika-log-exporter-shutdown.service\n"
         )

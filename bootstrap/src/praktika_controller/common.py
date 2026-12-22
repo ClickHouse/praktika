@@ -348,6 +348,33 @@ def instance_ami_id(token: str | None = None) -> str:
     return resp.text.strip()
 
 
+def flush_component_logs(log) -> None:
+    """Ship the final component-log window to the datalake before this box is
+    terminated.
+
+    The datalake shipper (``praktika-log-exporter.service``) is a oneshot run on
+    a ``flush_interval_sec`` timer, and an auto-scaled box self-terminates the
+    instant its run finishes -- so the last (<= flush) window, which for a short
+    run is the whole run plus any closing traceback, never ships and the S3
+    datalake trails CloudWatch (see RCA: a run's final error landed in CloudWatch
+    but not the datalake). Trigger one synchronous flush here, while the network
+    is still up, right before termination.
+
+    Best-effort and bounded: a missing unit (the ``cloudwatch`` destination, or
+    log export disabled) or a slow flush must never block or crash teardown.
+    """
+    try:
+        subprocess.run(
+            ["systemctl", "start", "--wait", "praktika-log-exporter.service"],
+            timeout=25,
+            check=False,
+            capture_output=True,
+        )
+    except Exception:
+        if log is not None:
+            log.debug("Final component-log flush skipped", exc_info=True)
+
+
 def terminate_if_auto_scaled(*, region: str, instance_id: str, log) -> bool:
     """Terminate this box and decrement ASG desired capacity when it is
     auto-scaled (``praktika_scaling`` == "auto"). Returns True if termination was
@@ -366,6 +393,7 @@ def terminate_if_auto_scaled(*, region: str, instance_id: str, log) -> bool:
 
         import boto3
 
+        flush_component_logs(log)
         log.info("Terminating %s and decrementing ASG %s", instance_id, asg_name)
         boto3.client("autoscaling", region_name=region).terminate_instance_in_auto_scaling_group(
             InstanceId=instance_id,
@@ -428,6 +456,7 @@ def try_scale_in_if_idle(
             instance_id,
             asg_name,
         )
+        flush_component_logs(log)
         autoscaling.terminate_instance_in_auto_scaling_group(
             InstanceId=instance_id,
             ShouldDecrementDesiredCapacity=True,
@@ -448,6 +477,7 @@ def terminate_instance_for_replacement(
 ) -> None:
     """Terminate this runner without decrementing ASG desired capacity."""
     log.error("Terminating instance %s for replacement: %s", instance_id, reason)
+    flush_component_logs(log)
     if region and instance_id and instance_id != "local-dev":
         try:
             import boto3
