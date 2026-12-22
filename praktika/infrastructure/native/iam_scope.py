@@ -108,9 +108,15 @@ def cloudwatch_agent_statements(names=None) -> List[dict]:
     writes to this project's own groups (``names``, default the baked instance
     groups), closing that cross-component forge path. ``cloudwatch:PutMetricData``
     and ``ec2:DescribeTags`` have no resource-level form, so they stay on ``*``
-    (metrics, not an audit trail). The managed policy's ``ssm:GetParameter`` on
-    ``AmazonCloudWatch-*`` is dropped: Praktika writes the agent config to a
-    local file, never Parameter Store.
+    (metrics, not an audit trail).
+
+    The managed policy's ``ssm:GetParameter`` on ``AmazonCloudWatch-*`` is
+    preserved: the macOS runner bootstrap fetches the agent config from the
+    ``AmazonCloudWatch-github-runners`` SSM parameter (ci/infrastructure/scripts/
+    user_data_macos.txt + runner/runner-init.py), so dropping it would
+    ``AccessDenied`` and abort macOS provisioning. Scoped to the same
+    ``AmazonCloudWatch-*`` prefix the managed policy used (the Linux image writes
+    its config to a local file and does not exercise this grant).
     """
     return [
         {
@@ -130,6 +136,14 @@ def cloudwatch_agent_statements(names=None) -> List[dict]:
             "Effect": "Allow",
             "Action": ["cloudwatch:PutMetricData", "ec2:DescribeTags"],
             "Resource": "*",
+        },
+        {
+            # macOS bootstrap reads the agent config from Parameter Store; same
+            # AmazonCloudWatch-* scope the managed CloudWatchAgentServerPolicy had.
+            "Sid": "CloudWatchAgentConfigParam",
+            "Effect": "Allow",
+            "Action": ["ssm:GetParameter"],
+            "Resource": "arn:aws:ssm:*:*:parameter/AmazonCloudWatch-*",
         },
     ]
 

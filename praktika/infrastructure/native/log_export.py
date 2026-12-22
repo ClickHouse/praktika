@@ -191,8 +191,12 @@ class LogExport:
         return []
 
     def _cloudwatch_log_group_arns(self) -> List[str]:
-        group = (self.cloudwatch_log_group or "").strip().rstrip("/")
-        if not group:
+        # Use the configured name verbatim — it is interpolated as-is into the
+        # agent's log_group_name (see _cloudwatch_block), so the policy ARN must
+        # match it exactly. Stripping a trailing "/" (valid in a group name)
+        # would deny writes to an otherwise-working group.
+        group = self.cloudwatch_log_group or ""
+        if not group.strip():
             return []
         base = f"arn:aws:logs:*:*:log-group:{group}"
         return [base, f"{base}:*"]
