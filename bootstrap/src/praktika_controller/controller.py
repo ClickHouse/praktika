@@ -26,6 +26,7 @@ from praktika_controller.common import (
     post_early_check,
     instance_tag,
     profile_step,
+    reclaim_stale_containers,
     resolve_praktika_base_venv,
     restore_repo_snapshot,
     should_recycle_for_ami,
@@ -440,6 +441,16 @@ def _write_infra_failure_final(task, exc: Exception, log) -> bool:
 def _prepare_runner_for_task(role: str, log) -> str:
     if role != ROLE_RUNNER:
         return ""
+    # Reclaim any container leaked by the previous task BEFORE touching the work
+    # root. A survivor running --network=host squats host-loopback ports (the
+    # sccache server), so the next build's `sccache --start-server` silently
+    # no-ops against it and every compile runs in the dead container's mount
+    # namespace — whose work root this cleanup is about to delete and recreate.
+    try:
+        reclaim_stale_containers(log)
+    except Exception as e:
+        log.exception("Stale container reclaim failed before task")
+        return f"stale container reclaim failed: {type(e).__name__}: {e}"
     try:
         clean_work_root(WORK_DIR, log)
         return ""

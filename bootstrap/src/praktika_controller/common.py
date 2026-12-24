@@ -583,6 +583,61 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path)
 
 
+# Prefix of every per-job container name derived in praktika/runner.py
+# (``praktika_<sha1(worktree:job)[:12]>``). A runner box takes one task at a
+# time, so between tasks nothing of ours should be running under this prefix.
+STALE_CONTAINER_NAME_PREFIX = "praktika_"
+
+
+def reclaim_stale_containers(
+    log, *, name_prefix: str = STALE_CONTAINER_NAME_PREFIX, timeout_s: int = 120
+) -> None:
+    """Force-remove job containers leaked by the PREVIOUS task before the next.
+
+    A runner takes one task at a time, so any ``praktika_*`` container still
+    present at the task boundary is a leak — nothing else reclaims it on this
+    path (``Runner.run`` only ever inspects the job's OWN derived container
+    name, so a differently-named survivor from another lane is invisible to
+    it). Because job containers run ``--network=host``, a survivor keeps
+    squatting host-loopback ports — notably the sccache server port — so the
+    next build's ``sccache --start-server`` silently no-ops against it and
+    every compile executes in the dead container's mount namespace, where the
+    work root has since been deleted and recreated (``execve`` → ENOENT).
+
+    Raises on any docker failure so the caller can fail closed (replace the
+    instance) rather than start a build against a poisoned host network. A
+    missing docker binary is treated as "nothing to reclaim" so the path stays
+    usable on hosts without docker (local-dev)."""
+    name_filter = f"name=^{name_prefix}"
+    try:
+        listed = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", name_filter],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError:
+        return
+    if listed.returncode != 0:
+        raise RuntimeError(f"docker ps failed: {listed.stderr.strip()}")
+    ids = listed.stdout.split()
+    if not ids:
+        return
+    log.warning(
+        "Reclaiming %d stale container(s) leaked by a previous task: %s",
+        len(ids),
+        " ".join(ids),
+    )
+    removed = subprocess.run(
+        ["docker", "rm", "-f", *ids],
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+    if removed.returncode != 0:
+        raise RuntimeError(f"docker rm -f failed: {removed.stderr.strip()}")
+
+
 def clean_work_root(
     work_dir: str | os.PathLike[str],
     log,
