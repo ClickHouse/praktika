@@ -98,6 +98,7 @@ def test_runner_cleanup_failure_after_receive_releases_message_and_terminates(
     )
     monkeypatch.setattr(controller, "configure_logging", lambda *_args: _Log())
     monkeypatch.setattr(controller, "VisibilityHeartbeat", _NoopVisibilityHeartbeat)
+    monkeypatch.setattr(controller, "reclaim_stale_containers", lambda *_a, **_k: None)
     monkeypatch.setattr(
         controller,
         "clean_work_root",
@@ -121,6 +122,90 @@ def test_runner_cleanup_failure_after_receive_releases_message_and_terminates(
     assert ("visibility", 0) in events
     assert events[-1][0] == "terminate"
     assert "workdir cleanup failed" in events[-1][1]
+
+
+def test_prepare_runner_reclaims_containers_before_cleaning_work_root(monkeypatch):
+    order = []
+    monkeypatch.setattr(
+        controller,
+        "reclaim_stale_containers",
+        lambda *_a, **_k: order.append("reclaim"),
+    )
+    monkeypatch.setattr(
+        controller, "clean_work_root", lambda *_a, **_k: order.append("clean")
+    )
+    assert controller._prepare_runner_for_task(controller.ROLE_RUNNER, _Log()) == ""
+    # The reclaim must run first: clean_work_root deletes the work root the
+    # leaked container is still mounted on, so the port-squatter has to die
+    # before the root is recreated under it.
+    assert order == ["reclaim", "clean"]
+
+
+def test_prepare_runner_fails_closed_when_reclaim_fails(monkeypatch):
+    cleaned = []
+    monkeypatch.setattr(
+        controller,
+        "reclaim_stale_containers",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("docker rm -f failed")),
+    )
+    monkeypatch.setattr(
+        controller, "clean_work_root", lambda *_a, **_k: cleaned.append("clean")
+    )
+    err = controller._prepare_runner_for_task(controller.ROLE_RUNNER, _Log())
+    # A non-empty return routes the caller into terminate_instance_for_replacement.
+    assert "stale container reclaim failed" in err
+    # Fail closed: we do NOT reuse a box whose host network may still be poisoned.
+    assert cleaned == []
+
+
+def test_reclaim_stale_containers_force_removes_found_and_raises_on_error(monkeypatch):
+    class _Completed:
+        def __init__(self, returncode, stdout="", stderr=""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:3] == ["docker", "ps", "-aq"]:
+            return _Completed(0, stdout="praktika_aaa\npraktika_bbb\n")
+        if argv[:3] == ["docker", "rm", "-f"]:
+            return _Completed(1, stderr="boom")
+        raise AssertionError(f"unexpected argv: {argv}")
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="docker rm -f failed"):
+        common.reclaim_stale_containers(_Log())
+    # Both found containers are force-removed in one call.
+    assert calls[1] == ["docker", "rm", "-f", "praktika_aaa", "praktika_bbb"]
+
+
+def test_reclaim_stale_containers_noop_when_none_present(monkeypatch):
+    class _Completed:
+        returncode = 0
+        stdout = "   \n"
+        stderr = ""
+
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        return _Completed()
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    common.reclaim_stale_containers(_Log())  # must not raise
+    # No containers listed -> no removal attempted.
+    assert all(argv[:3] != ["docker", "rm", "-f"] for argv in calls)
+
+
+def test_reclaim_stale_containers_noop_without_docker(monkeypatch):
+    def fake_run(_argv, **_kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    common.reclaim_stale_containers(_Log())  # missing docker is not an error
 
 
 def test_poll_leaves_processing_exception_for_retry(monkeypatch):
