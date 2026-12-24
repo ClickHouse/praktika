@@ -97,7 +97,7 @@ jobs:
   consume_artifact:
     runs-on: [ubuntu-latest]
     needs:
-    - provide_artifact
+      - provide_artifact
     name: "Consume Artifact"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -203,8 +203,8 @@ jobs:
   after_a_and_b:
     runs-on: [ubuntu-latest]
     needs:
-    - job_a
-    - job_b
+      - job_a
+      - job_b
     name: "After A and B"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
