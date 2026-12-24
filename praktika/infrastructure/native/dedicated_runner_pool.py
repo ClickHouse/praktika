@@ -396,10 +396,13 @@ class DedicatedRunnerPool:
                         runner_type=runner_type,
                         tags=dict(runtime_tags),
                         # Expose instance tags through IMDS for runner-init.
-                        # Hop limit 1 keeps IMDS off the Tart job guests.
+                        # Require IMDSv2 so a job guest cannot read the host's
+                        # instance-role credentials tokenlessly; runner-init and
+                        # every other consumer already supply an IMDSv2 token.
+                        # Hop limit 1 keeps the IMDSv2 token off the Tart guests.
                         metadata_options={
                             "HttpEndpoint": "enabled",
-                            "HttpTokens": "optional",
+                            "HttpTokens": "required",
                             "HttpPutResponseHopLimit": 1,
                             "InstanceMetadataTags": "enabled",
                         },
