@@ -81,7 +81,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv (_runtime_prebuilt_venvs) or the
     # controller component. All recipes share one version and bump together.
-    recipe_version = "1.2.7"
+    recipe_version = "1.2.11"
 
     # Full image recipe lives in ci/infrastructure/image_builder.py (project-owned,
     # not hidden in praktika). Baked base venv (_runtime_prebuilt_venvs) carries

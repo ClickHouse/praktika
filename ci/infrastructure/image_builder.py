@@ -514,30 +514,23 @@ StandardError=append:/var/log/praktika-controller.log
 [Install]
 WantedBy=multi-user.target
 """
-    # Boot watchdog: reap a box that never got a usable network at launch. The
-    # primary ENA NIC can intermittently fail to come up at boot (observed on
-    # Graviton / newer kernels): cloud-init reports "must have at least one
-    # eligible NIC", the instance has no network for its entire life, and IMDS,
-    # IAM credentials, SQS, and the CloudWatch/SSM agents are all unreachable. The
-    # controller launcher then dies on its first IMDS curl and systemd just
-    # respawns an instant failure forever, while EC2 status checks still pass — so
-    # the ASG keeps the box InService and it silently starves its pool (every job
-    # dispatched to it times out at the orchestrator liveness timeout). Such a box
-    # cannot call the AWS API to remove itself (no network), so the only lever is
-    # to power off and let the ASG's EC2 health check replace it. A healthy runner
-    # reaches IMDS within seconds, so this is a no-op on every working box. The
-    # trigger (NIC bring-up failure) is intermittent; if replacement churn is ever
-    # high, that points at a base-image/kernel regression to fix at the source.
+    # Boot watchdog: reap a pool box whose controller never came up. The primary
+    # ENA NIC can intermittently fail at boot (Graviton / newer kernels):
+    # cloud-init reports "must have at least one eligible NIC", falls back to
+    # DataSourceNone, and never runs user_data — the only thing that starts
+    # praktika-controller. EC2 status checks still pass, so the ASG keeps the box
+    # InService while it starves its pool (every dispatched job times out). We
+    # gate on the controller unit being active, not IMDS reachability: cloud-init
+    # won't re-run user_data once it has fallen back, so a late-NIC box can have
+    # IMDS back yet still never have started the controller. A healthy box is
+    # active within seconds, so this is a no-op. (The fresh instance Image Builder
+    # boots for its test phase also lacks the controller; the test phase masks
+    # this timer up front — see _disarm_boot_watchdog_test_component — so test
+    # hosts are never reaped.)
     boot_watchdog = """#!/usr/bin/env bash
 set -uo pipefail
-for i in 1 2 3; do
-  if curl -fsS -m 3 -X PUT "http://169.254.169.254/latest/api/token" \\
-       -H "X-aws-ec2-metadata-token-ttl-seconds: 60" >/dev/null 2>&1; then
-    exit 0
-  fi
-  sleep 5
-done
-echo "praktika-boot-watchdog: IMDS unreachable after grace period; powering off for ASG replacement" > /dev/kmsg 2>/dev/null || true
+systemctl is-active --quiet praktika-controller && exit 0
+echo "praktika-boot-watchdog: praktika-controller not active after grace period; powering off for ASG replacement" > /dev/kmsg 2>/dev/null || true
 systemctl poweroff --no-block
 """
     boot_watchdog_service_unit = """[Unit]
@@ -547,10 +540,10 @@ Description=Praktika boot watchdog (reap a network-dead box)
 Type=oneshot
 ExecStart=/usr/local/bin/praktika-boot-watchdog
 """
-    # OnBootSec is the grace period a box gets to acquire a network before it is
-    # treated as unrecoverable. 5min is generous for IMDS (available within
-    # seconds on a healthy box) yet well under the orchestrator liveness timeout,
-    # so a reaped box's replacement picks up the pending job in time.
+    # OnBootSec is the grace period a box gets to bring the controller up before
+    # it is treated as unrecoverable. 5min is generous (active within seconds on a
+    # healthy box) yet well under the orchestrator liveness timeout, so a reaped
+    # box's replacement picks up the pending job in time.
     boot_watchdog_timer_unit = """[Unit]
 Description=Praktika boot watchdog timer
 
@@ -848,6 +841,28 @@ def create_image_test_component(
     }
 
 
+def _disarm_boot_watchdog_test_component(name: str) -> Dict[str, Any]:
+    # The boot watchdog timer is baked + enabled so it arms on every box that
+    # boots this AMI — including the throwaway instance Image Builder launches for
+    # its test phase. That host never runs the pool user_data, so the controller
+    # stays down and the watchdog would power it off mid-test and fail the build.
+    # Disable+stop the timer as the first test-phase step (test components run
+    # within a minute or two of boot, before the 5min grace) so test hosts are
+    # exempt while real pool instances stay covered. `disable --now`, not `mask`:
+    # the unit file lives in /etc/systemd/system, where `mask` refuses ("File
+    # already exists", since it can't drop a /dev/null symlink over a real file)
+    # and then skips the stop; `disable` removes the timers.target.wants symlink
+    # and `--now` stops the live timer. No `|| true` — a failure here must fail the
+    # build rather than silently ship an AMI whose test hosts can still self-reap.
+    return {
+        "name": name,
+        "platform": "Linux",
+        "phase": "test",
+        "description": "Disarm the boot watchdog on Image Builder test hosts",
+        "commands": ["systemctl disable --now praktika-boot-watchdog.timer"],
+    }
+
+
 def build_awslinux_image(
     *,
     name: str,
@@ -883,6 +898,7 @@ def build_awslinux_image(
             _praktika_controller_component("praktika-controller"),
             _praktika_log_exporter_src_component("praktika-log-exporter-src"),
             _praktika_log_exporter_component("praktika-log-exporter"),
+            _disarm_boot_watchdog_test_component("praktika-boot-watchdog-disarm"),
             *(components or []),
         ],
         prebuilt_venvs=list(prebuilt_venvs or []),
@@ -936,6 +952,9 @@ def build_ubuntu_image(
             _praktika_controller_component("praktika-controller"),
             _praktika_log_exporter_src_component("praktika-log-exporter-src"),
             _praktika_log_exporter_component("praktika-log-exporter"),
+            _disarm_boot_watchdog_test_component(
+                "praktika-boot-watchdog-ubuntu-disarm"
+            ),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
                 with_docker=with_docker,
