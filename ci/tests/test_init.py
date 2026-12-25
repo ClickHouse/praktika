@@ -352,7 +352,7 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
     assert not any(pool.allow_all_s3_prefixes for pool in cloud.runner_pools)
     assert all(pool.allow_ssm_debug is False for pool in cloud.runner_pools)
     assert set(builders_by_arch) == {"arm64", "x86_64"}
-    assert all(len(builder.inline_components) == 6 for builder in cloud.image_builders)
+    assert all(len(builder.inline_components) == 7 for builder in cloud.image_builders)
     assert {
         arch: builder.instance_profile_name
         for arch, builder in builders_by_arch.items()
@@ -377,9 +377,10 @@ def test_run_init_interactive_writes_configs_praktika_can_read(tmp_path, monkeyp
             f"{project_slug}-praktika-controller",
             f"{project_slug}-praktika-log-exporter-src",
             f"{project_slug}-praktika-log-exporter",
+            f"{project_slug}-praktika-boot-watchdog-disarm",
             f"{project_slug}-project-image-test",
         ]
-        project_test_component = builder.inline_components[5]
+        project_test_component = builder.inline_components[6]
         assert project_test_component["phase"] == "test"
         assert project_test_component["commands"] == [
             "test -d /opt/praktika/work",

@@ -513,17 +513,19 @@ StandardError=append:/var/log/praktika-controller.log
 [Install]
 WantedBy=multi-user.target
 """
-    # Boot watchdog: reap a box whose controller never came up. The primary ENA
-    # NIC can intermittently fail at boot (Graviton / newer kernels): cloud-init
-    # reports "must have at least one eligible NIC", falls back to DataSourceNone,
-    # and never runs user_data — the only thing that starts praktika-controller.
-    # EC2 status checks still pass, so the ASG keeps the box InService while it
-    # starves its pool (every dispatched job times out). We gate on the controller
-    # unit being active, not IMDS reachability: cloud-init won't re-run user_data
-    # once it has fallen back, so a late-NIC box can have IMDS back yet still never
-    # have started the controller. A dead box can't remove itself, so power off
-    # and let the ASG's EC2 health check replace it; a healthy box is active
-    # within seconds, so this is a no-op.
+    # Boot watchdog: reap a pool box whose controller never came up. The primary
+    # ENA NIC can intermittently fail at boot (Graviton / newer kernels):
+    # cloud-init reports "must have at least one eligible NIC", falls back to
+    # DataSourceNone, and never runs user_data — the only thing that starts
+    # praktika-controller. EC2 status checks still pass, so the ASG keeps the box
+    # InService while it starves its pool (every dispatched job times out). We
+    # gate on the controller unit being active, not IMDS reachability: cloud-init
+    # won't re-run user_data once it has fallen back, so a late-NIC box can have
+    # IMDS back yet still never have started the controller. A healthy box is
+    # active within seconds, so this is a no-op. (The fresh instance Image Builder
+    # boots for its test phase also lacks the controller; the test phase masks
+    # this timer up front — see _disarm_boot_watchdog_test_component — so test
+    # hosts are never reaped.)
     boot_watchdog = """#!/usr/bin/env bash
 set -uo pipefail
 systemctl is-active --quiet praktika-controller && exit 0
@@ -824,6 +826,24 @@ def create_image_test_component(
     }
 
 
+def _disarm_boot_watchdog_test_component(name: str) -> Dict[str, Any]:
+    # The boot watchdog timer is baked + enabled so it arms on every box that
+    # boots this AMI — including the throwaway instance Image Builder launches for
+    # its test phase. That host never runs the pool user_data, so the controller
+    # stays down and the watchdog would power it off mid-test and fail the build.
+    # Mask the timer as the first test-phase step (test components run within a
+    # minute or two of boot, before the 5min grace) so test hosts are exempt while
+    # real pool instances stay covered. `|| true` keeps a mask failure from
+    # failing the build.
+    return {
+        "name": name,
+        "platform": "Linux",
+        "phase": "test",
+        "description": "Disarm the boot watchdog on Image Builder test hosts",
+        "commands": ["systemctl mask --now praktika-boot-watchdog.timer || true"],
+    }
+
+
 def build_awslinux_image(
     *,
     name: str,
@@ -859,6 +879,7 @@ def build_awslinux_image(
             _praktika_controller_component("praktika-controller"),
             _praktika_log_exporter_src_component("praktika-log-exporter-src"),
             _praktika_log_exporter_component("praktika-log-exporter"),
+            _disarm_boot_watchdog_test_component("praktika-boot-watchdog-disarm"),
             *(components or []),
         ],
         prebuilt_venvs=list(prebuilt_venvs or []),
@@ -912,6 +933,9 @@ def build_ubuntu_image(
             _praktika_controller_component("praktika-controller"),
             _praktika_log_exporter_src_component("praktika-log-exporter-src"),
             _praktika_log_exporter_component("praktika-log-exporter"),
+            _disarm_boot_watchdog_test_component(
+                "praktika-boot-watchdog-ubuntu-disarm"
+            ),
             _image_test_component(
                 "praktika-controller-ubuntu-image-test",
                 with_docker=with_docker,

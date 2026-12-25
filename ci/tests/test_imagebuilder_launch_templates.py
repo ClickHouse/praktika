@@ -524,6 +524,7 @@ def test_ubuntu_image_builder_factory_uses_valid_component_names(monkeypatch):
         "praktika-controller",
         "praktika-log-exporter-src",
         "praktika-log-exporter",
+        "praktika-boot-watchdog-ubuntu-disarm",
         "praktika-controller-ubuntu-image-test",
         "project-image-test",
         "silk-ci-arm64-image-praktika-runtime-0-1-2-venv",
