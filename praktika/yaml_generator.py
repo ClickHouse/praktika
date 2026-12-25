@@ -224,7 +224,7 @@ jobs:
         TEMPLATE_JOB_0 = """
   {JOB_NAME_NORMALIZED}:
     runs-on: [{RUNS_ON}]
-    needs: [{NEEDS}]{IF_EXPRESSION}
+    needs:{NEEDS}{IF_EXPRESSION}
     name: "{JOB_NAME_GH}"{TIMEOUT_MINUTES}{JOB_CONCURRENCY}
     outputs:
       data: ${{{{ steps.run.outputs.DATA }}}}
@@ -468,8 +468,15 @@ class PullRequestPushYamlGen:
                 f"id [{job_name_normalized}] (allowed: letters, digits, '_', '-'; "
                 "must start with a letter or '_'; < 100 chars)"
             )
-            needs = ", ".join(
-                sorted(map(Utils.normalize_string, _all_needs(job.name)))
+            normalized_needs = sorted(
+                map(Utils.normalize_string, _all_needs(job.name))
+            )
+            # Keep an empty sequence compact, but render dependencies one per
+            # line, indented under `needs:` (6 spaces) to match `steps:`.
+            needs = (
+                "\n" + "\n".join(f"      - {need}" for need in normalized_needs)
+                if normalized_needs
+                else " []"
             )
             job_name = job.name
             uploads_github = []

@@ -261,8 +261,6 @@ class _Settings:
     # configs. None => a single internal CIDB. See ResultExport / ResultExporter.
     RESULT_EXPORT: Optional[List] = None
 
-    KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
-    KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
     CI_DB_INSERT_TIMEOUT_SEC = 20
     CI_DB_QUERY_TIMEOUT_SEC = 60
 
@@ -342,8 +340,6 @@ _USER_DEFINED_SETTINGS = [
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
     "RESULT_EXPORT",
-    "KEEPER_STRESS_METRICS_DB_NAME",
-    "KEEPER_STRESS_METRICS_TABLE_NAME",
     "CI_DB_INSERT_TIMEOUT_SEC",
     "GH_AUTH_LAMBDA_NAME",
     "GH_AUTH_LAMBDA_REGION",
@@ -368,6 +364,7 @@ _USER_DEFINED_SETTINGS = [
     "HOST_METRICS_MIN_LABEL_MEM_GB",
     "HOST_METRICS_OOM_IGNORE_CGROUPS",
     "HTML_PAGE_NAME",
+    "HTML_PAGE_FILE",
 ]
 
 
