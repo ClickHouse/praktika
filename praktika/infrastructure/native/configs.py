@@ -1,7 +1,5 @@
 import os
 
-from pathlib import Path
-
 from praktika.infrastructure.lambda_function import Lambda
 from praktika.infrastructure.report_page import ReportPage
 from praktika.settings import Settings
