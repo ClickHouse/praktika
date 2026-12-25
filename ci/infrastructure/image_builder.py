@@ -846,16 +846,20 @@ def _disarm_boot_watchdog_test_component(name: str) -> Dict[str, Any]:
     # boots this AMI — including the throwaway instance Image Builder launches for
     # its test phase. That host never runs the pool user_data, so the controller
     # stays down and the watchdog would power it off mid-test and fail the build.
-    # Mask the timer as the first test-phase step (test components run within a
-    # minute or two of boot, before the 5min grace) so test hosts are exempt while
-    # real pool instances stay covered. `|| true` keeps a mask failure from
-    # failing the build.
+    # Disable+stop the timer as the first test-phase step (test components run
+    # within a minute or two of boot, before the 5min grace) so test hosts are
+    # exempt while real pool instances stay covered. `disable --now`, not `mask`:
+    # the unit file lives in /etc/systemd/system, where `mask` refuses ("File
+    # already exists", since it can't drop a /dev/null symlink over a real file)
+    # and then skips the stop; `disable` removes the timers.target.wants symlink
+    # and `--now` stops the live timer. No `|| true` — a failure here must fail the
+    # build rather than silently ship an AMI whose test hosts can still self-reap.
     return {
         "name": name,
         "platform": "Linux",
         "phase": "test",
         "description": "Disarm the boot watchdog on Image Builder test hosts",
-        "commands": ["systemctl mask --now praktika-boot-watchdog.timer || true"],
+        "commands": ["systemctl disable --now praktika-boot-watchdog.timer"],
     }
 
 
