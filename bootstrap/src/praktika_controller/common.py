@@ -22,6 +22,16 @@ FIRST_BOOT_RESERVED_CAPACITY_LOG_INTERVAL_S = 60 * 60
 WORKDIR_CLEANUP_ATTEMPTS = 3
 WORKDIR_CLEANUP_RETRY_DELAY_S = 2
 
+# Boot watchdog contract. The controller touches CONTROLLER_READY_MARKER once it
+# reaches its serving loop and keeps refreshing it (ReadinessBeacon) for its whole
+# life; the baked boot watchdog reaps a box whose marker is missing or staler than
+# the freshness window. /run is tmpfs, so the marker never survives a reboot — its
+# presence is proof the controller actually came up THIS boot. Keep the beacon
+# interval well under the watchdog's freshness window (image_builder.py), and the
+# window well under OnBootSec, so a healthy box is always fresh at the 5min check.
+CONTROLLER_READY_MARKER = "/run/praktika-controller.ready"
+READINESS_BEACON_INTERVAL_S = 20
+
 # Fixed subdirectory of the per-pool work_dir into which the repo is cloned or
 # a snapshot restored. The work_dir is already scoped per event (its parent
 # carries the PR/push identity), so a stable name here keeps the checkout path
@@ -711,6 +721,64 @@ def terminate_process_group(proc, log, *, grace_s: int | float = 10) -> None:
         return
     except Exception as e:
         log.warning("Could not SIGKILL process group %s: %s", pgid, e)
+
+
+class ReadinessBeacon:
+    """Prove the controller is alive to the baked boot watchdog.
+
+    Touches CONTROLLER_READY_MARKER on a dedicated daemon thread, so the marker
+    stays fresh even while the poll loop is busy running a long job. A launcher
+    wedged in a timeout-less IMDS curl keeps the systemd unit ``active`` (it is
+    ``Type=simple``) but never starts this beat, so the marker goes stale/absent
+    and the watchdog reaps the box — which a plain ``systemctl is-active`` check
+    would miss. Best-effort: a touch failure must never crash the controller.
+    """
+
+    def __init__(self, path=CONTROLLER_READY_MARKER, interval=None, log=None):
+        self._path = path
+        self._interval = interval or READINESS_BEACON_INTERVAL_S
+        self._log = log
+        self._stop = threading.Event()
+        self._thread = None
+
+    def _touch(self):
+        try:
+            with open(self._path, "a"):
+                os.utime(self._path, None)
+        except Exception as e:  # noqa: BLE001
+            if self._log is not None:
+                self._log.warning(
+                    "readiness beacon could not touch %s: %s: %s",
+                    self._path,
+                    type(e).__name__,
+                    e,
+                )
+
+    def start(self):
+        if self._thread is not None:
+            return
+        self._touch()  # mark ready immediately; don't wait a full interval
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="readiness-beacon"
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self._interval + 5)
+            self._thread = None
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.stop()
+
+    def _run(self):
+        while not self._stop.wait(self._interval):
+            self._touch()
 
 
 class VisibilityHeartbeat:
