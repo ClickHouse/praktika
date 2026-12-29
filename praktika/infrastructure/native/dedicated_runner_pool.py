@@ -72,7 +72,7 @@ class DedicatedRunnerPool:
             image_id="ami-...",
             subnet_id="subnet-...",
             security_group_ids=["sg-..."],
-            user_data_file="./ci/infra/scripts/user_data_macos.txt",
+            user_data_file="./ci/infrastructure/scripts/user_data_macos.txt",
         )
     """
 
@@ -395,5 +395,13 @@ class DedicatedRunnerPool:
                         praktika_resource_tag="runner",
                         runner_type=runner_type,
                         tags=dict(runtime_tags),
+                        # Expose instance tags through IMDS for runner-init.
+                        # Hop limit 1 keeps IMDS off the Tart job guests.
+                        metadata_options={
+                            "HttpEndpoint": "enabled",
+                            "HttpTokens": "optional",
+                            "HttpPutResponseHopLimit": 1,
+                            "InstanceMetadataTags": "enabled",
+                        },
                     )
                 )

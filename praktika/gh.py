@@ -1726,9 +1726,11 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
-    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
         """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
         the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
 
         Returns the unified diff as `diff` and the commits it is between: `head_sha`,
         `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
@@ -1736,11 +1738,14 @@ class GH:
         """
         if not repo:
             repo = _Environment.get().REPOSITORY
-        metadata = json.loads(
-            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
-        )
-        base_sha = metadata["base"]["sha"]
-        head_sha = head_sha or metadata["head"]["sha"]
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
         compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
@@ -2038,9 +2043,13 @@ class GH:
         repo="",
         verbose=False,
         no_strict=False,
+        assignee="",
     ) -> Optional[str]:
         """
         Create a GitHub issue and return its URL.
+
+        `gh issue create --assignee` creates no issue when the login cannot be assigned, so the
+        assignee is set afterwards, and a failure to set it is not an error.
 
         Returns:
             Issue URL string on success, None on failure
@@ -2075,6 +2084,11 @@ class GH:
             )
             issue_url = Shell.get_output_or_raise(cmd, verbose=verbose)
             assert issue_url, "Failed to create issue"
+            if assignee:
+                cls.do_command_with_retries(
+                    f"gh issue edit {shlex.quote(issue_url)} --add-assignee {shlex.quote(assignee)}",
+                    verbose=verbose,
+                )
             return issue_url
         except Exception:
             if verbose:
@@ -2639,6 +2653,9 @@ if __name__ == "__main__":
         "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
     )
     issue_parser.add_argument(
+        "--assignee", default="", help="Login that gets the issue assigned (best effort)"
+    )
+    issue_parser.add_argument(
         "--related",
         default=None,
         help="URL to add as a `Related:` line unless the body already contains it",
@@ -2744,7 +2761,12 @@ if __name__ == "__main__":
             print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
             sys.exit(1)
         url = GH.create_issue(
-            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+            title=title,
+            body=body,
+            labels=args.labels,
+            repo=args.repo or "",
+            verbose=True,
+            assignee=args.assignee,
         )
         print(url)
         sys.exit(0)
