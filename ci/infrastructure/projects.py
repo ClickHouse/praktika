@@ -16,7 +16,7 @@ _PRAKTIKA_PACKAGE_BASE_URL = (
 # build (not the moving head alias), so image builds are reproducible and the
 # `-base` pools exercise a pinned version; bump = AMI rebake. The "+" local-version
 # separator must be %2B in the URL (a literal "+" 403s on S3; pip decodes it).
-_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+gf5d4986ffbf2"
+_PRAKTIKA_BASE_VERSION = "0.1.35.dev0+g3d0f32e9d925"
 _BASE_VERSION_URL = _PRAKTIKA_BASE_VERSION.replace("+", "%2B")
 _PRAKTIKA_BASE_WHL = (
     f"{_PRAKTIKA_PACKAGE_BASE_URL}/praktika-{_BASE_VERSION_URL}-py3-none-any.whl"
@@ -81,7 +81,7 @@ def _image_builders():
     #
     # Bump on any change to the baked venv (_runtime_prebuilt_venvs) or the
     # controller component. All recipes share one version and bump together.
-    recipe_version = "1.2.11"
+    recipe_version = "1.2.12"
 
     # Full image recipe lives in ci/infrastructure/image_builder.py (project-owned,
     # not hidden in praktika). Baked base venv (_runtime_prebuilt_venvs) carries

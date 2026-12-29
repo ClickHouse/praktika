@@ -14,6 +14,7 @@ from praktika_controller.common import (
     FIRST_BOOT_RESERVED_CAPACITY_LOG_INTERVAL_S,
     Heartbeat,
     LogRateLimiter,
+    ReadinessBeacon,
     VisibilityHeartbeat,
     clean_work_root,
     clone_repo,
@@ -1095,6 +1096,11 @@ def poll():
         )["Attributes"]["VisibilityTimeout"]
     )
     log.info("Role=%s polling %s (visibility_timeout=%ss)", role, queue_url, visibility)
+
+    # We have a resolved queue and are entering the serving loop: signal the boot
+    # watchdog that the controller actually came up this boot, and keep signalling
+    # for the rest of its life (the daemon beat survives long jobs).
+    ReadinessBeacon(log=log).start()
 
     has_received_message = False
     warmed = False

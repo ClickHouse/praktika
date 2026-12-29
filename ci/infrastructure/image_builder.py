@@ -514,23 +514,25 @@ StandardError=append:/var/log/praktika-controller.log
 [Install]
 WantedBy=multi-user.target
 """
-    # Boot watchdog: reap a pool box whose controller never came up. The primary
-    # ENA NIC can intermittently fail at boot (Graviton / newer kernels):
-    # cloud-init reports "must have at least one eligible NIC", falls back to
-    # DataSourceNone, and never runs user_data — the only thing that starts
-    # praktika-controller. EC2 status checks still pass, so the ASG keeps the box
-    # InService while it starves its pool (every dispatched job times out). We
-    # gate on the controller unit being active, not IMDS reachability: cloud-init
-    # won't re-run user_data once it has fallen back, so a late-NIC box can have
-    # IMDS back yet still never have started the controller. A healthy box is
-    # active within seconds, so this is a no-op. (The fresh instance Image Builder
-    # boots for its test phase also lacks the controller; the test phase masks
-    # this timer up front — see _disarm_boot_watchdog_test_component — so test
-    # hosts are never reaped.)
+    # Boot watchdog: reap a pool box whose controller never actually came up. The
+    # primary ENA NIC can fail at boot (Graviton / newer kernels): cloud-init falls
+    # back to DataSourceNone and never runs user_data, or a late/blackholed NIC
+    # wedges the launcher in a timeout-less IMDS curl. Either way the box stays
+    # InService (EC2 status checks pass) and starves its pool. The controller
+    # touches a tmpfs readiness marker once it reaches its serving loop and keeps
+    # it fresh (ReadinessBeacon); we reap unless that marker is fresh. This beats a
+    # `systemctl is-active` check, which — the unit is Type=simple — reports active
+    # while the launcher is still blocked in its IMDS curls, before the controller
+    # is up. (The instance Image Builder boots for its test phase also lacks the
+    # controller; the test phase disarms this timer up front — see
+    # _disarm_boot_watchdog_test_component — so test hosts are never reaped.)
     boot_watchdog = """#!/usr/bin/env bash
 set -uo pipefail
-systemctl is-active --quiet praktika-controller && exit 0
-echo "praktika-boot-watchdog: praktika-controller not active after grace period; powering off for ASG replacement" > /dev/kmsg 2>/dev/null || true
+marker=/run/praktika-controller.ready
+if [ -e "$marker" ] && [ "$(( $(date +%s) - $(stat -c %Y "$marker") ))" -le 90 ]; then
+  exit 0
+fi
+echo "praktika-boot-watchdog: controller readiness marker missing or stale after grace period; powering off for ASG replacement" > /dev/kmsg 2>/dev/null || true
 systemctl poweroff --no-block
 """
     boot_watchdog_service_unit = """[Unit]
